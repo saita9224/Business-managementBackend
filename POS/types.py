@@ -123,6 +123,7 @@ class ReceiptType:
     subtotal: Decimal
     discount: Decimal
     total: Decimal
+    cogs: Decimal
     status: str
     table_note: str
     created_at: datetime

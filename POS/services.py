@@ -5,7 +5,8 @@ from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Sum, Q, DecimalField
+from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.text import slugify
@@ -385,7 +386,43 @@ def submit_order(
         ):
             ingredients_map[ing.menu_item_id].append(ing)
 
+    remaining_stock = {}
+    if emit_stock:
+        stock_product_ids = {
+            product.id
+            for product in products_map.values()
+            if product.auto_deduct_on_sale
+        }
+        for ingredients in ingredients_map.values():
+            for ingredient in ingredients:
+                stock_product_ids.add(ingredient.product_id)
+
+        if stock_product_ids:
+            stock_rows = (
+                StockMovement.objects
+                .filter(product_id__in=stock_product_ids)
+                .values("product_id")
+                .annotate(
+                    total_in=Coalesce(
+                        Sum("quantity", filter=Q(movement_type=StockMovement.IN)),
+                        Decimal("0"),
+                        output_field=DecimalField(),
+                    ),
+                    total_out=Coalesce(
+                        Sum("quantity", filter=Q(movement_type=StockMovement.OUT)),
+                        Decimal("0"),
+                        output_field=DecimalField(),
+                    ),
+                )
+            )
+            remaining_stock = {
+                row["product_id"]: (row["total_in"] or Decimal("0"))
+                - (row["total_out"] or Decimal("0"))
+                for row in stock_rows
+            }
+
     subtotal = Decimal("0.00")
+    cogs     = Decimal("0.00")
 
     for order in orders:
         for item in order.items.all():
@@ -404,13 +441,13 @@ def submit_order(
                 for ingredient in ingredients:
                     deducted = False
                     if emit_stock:
+                        product_id = ingredient.product_id
+                        available = remaining_stock.get(product_id, Decimal("0"))
                         try:
                             with transaction.atomic():
-                                remove_stock(
+                                movement, _ = remove_stock(
                                     product=ingredient.product,
-                                    quantity=float(
-                                        ingredient.quantity * item.quantity
-                                    ),
+                                    quantity=ingredient.quantity * item.quantity,
                                     reason=StockMovement.SALE,
                                     performed_by=performed_by,
                                     group_id=str(receipt.id),
@@ -418,6 +455,10 @@ def submit_order(
                                         f"Recipe deduction for "
                                         f"{menu_item.name}"
                                     ),
+                                    available_stock=available,
+                                )
+                                remaining_stock[product_id] = (
+                                    available - movement.quantity
                                 )
                                 deducted = True
                         except ValidationError as exc:
@@ -436,6 +477,11 @@ def submit_order(
                         menu_item=menu_item,
                         order_item=item,
                     )
+                recipe_cost = Decimal("0")
+                for ingredient in ingredients:
+                    if ingredient.product.cost_per_unit is not None:
+                        recipe_cost += ingredient.quantity * ingredient.product.cost_per_unit
+                cogs += (recipe_cost * item.quantity).quantize(TWO, rounding=ROUND_HALF_UP)
                 continue
 
             if item.product_id == 0:
@@ -453,14 +499,20 @@ def submit_order(
                 )
 
             if emit_stock and product is not None and product.auto_deduct_on_sale:
+                product_id = product.id
+                available = remaining_stock.get(product_id, Decimal("0"))
                 try:
                     with transaction.atomic():
-                        remove_stock(
+                        movement, _ = remove_stock(
                             product=product,
-                            quantity=float(item.quantity),
+                            quantity=item.quantity,
                             reason=StockMovement.SALE,
                             performed_by=performed_by,
                             group_id=str(receipt.id),
+                            available_stock=available,
+                        )
+                        remaining_stock[product_id] = (
+                            available - movement.quantity
                         )
                         inventory_deducted = True
                 except ValidationError as exc:
@@ -469,6 +521,8 @@ def submit_order(
                     raise ValidationError(f"Unexpected inventory error: {str(exc)}")
 
             if product is not None:
+                if product.cost_per_unit is not None:
+                    cogs += (product.cost_per_unit * item.quantity).quantize(TWO, rounding=ROUND_HALF_UP)
                 POSStockMovement.objects.create(
                     receipt=receipt,
                     product=product,
@@ -481,8 +535,10 @@ def submit_order(
                 )
 
     subtotal = subtotal.quantize(TWO, rounding=ROUND_HALF_UP)
+    cogs     = cogs.quantize(TWO, rounding=ROUND_HALF_UP)
 
     receipt.subtotal     = subtotal
+    receipt.cogs         = cogs
     receipt.total        = (subtotal - receipt.discount).quantize(TWO, rounding=ROUND_HALF_UP)
     receipt.status       = Receipt.PENDING
     receipt.submitted_at = timezone.now()
