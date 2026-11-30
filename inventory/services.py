@@ -253,6 +253,7 @@ def remove_stock(
     notes:        str | None = None,
     client_id:    str | None = None,
     packaging:    str | None = None,
+    available_stock=None,
 ) -> tuple[StockMovement, bool]:
 
     if client_id:
@@ -272,7 +273,8 @@ def remove_stock(
 
     base_quantity = to_base_units(product, quantity, packaging)
 
-    available_stock = product.current_stock
+    if available_stock is None:
+        available_stock = product.current_stock
     if available_stock < base_quantity:
         raise ValidationError(
             f"Insufficient stock. Available: {available_stock}"

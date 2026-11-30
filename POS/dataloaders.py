@@ -65,7 +65,7 @@ async def load_items_by_order(keys: list[int]):
     items = await sync_to_async(list)(
         OrderItem.objects
         .filter(order_id__in=keys)
-        .select_related("sold_by", "price_override_by", "price_list")
+        .select_related("sold_by", "price_override_by", "price_list", "menu_item")
     )
 
     grouped = {}
@@ -117,7 +117,7 @@ async def load_stock_by_receipt(keys: list[int]):
     movements = await sync_to_async(list)(
         POSStockMovement.objects
         .filter(receipt_id__in=keys)
-        .select_related("product", "performed_by")
+        .select_related("product", "performed_by", "menu_item", "order_item")
         .order_by("created_at")
     )
 

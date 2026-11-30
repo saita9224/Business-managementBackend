@@ -1,6 +1,6 @@
 # reports/queries.py
 
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import List
 
@@ -40,6 +40,16 @@ def _dec(value) -> Decimal:
     return Decimal(str(value or 0)).quantize(Decimal("0.01"))
 
 
+def _datetime_range(start_date: date, end_date: date) -> tuple[datetime, datetime]:
+    """Return timezone-aware [start, end) bounds for a date range."""
+    tz = timezone.get_current_timezone()
+    start = timezone.make_aware(datetime.combine(start_date, time.min), tz)
+    end = timezone.make_aware(
+        datetime.combine(end_date + timedelta(days=1), time.min), tz
+    )
+    return start, end
+
+
 @strawberry.type
 class ReportQuery:
 
@@ -60,11 +70,12 @@ class ReportQuery:
             from POS.models import Receipt, Payment
 
             paid_statuses = [Receipt.PAID, Receipt.CREDIT]
+            start_dt, end_dt = _datetime_range(start_date, end_date)
 
             revenue_qs = Receipt.objects.filter(
                 status__in=paid_statuses,
-                submitted_at__date__gte=start_date,
-                submitted_at__date__lte=end_date,
+                submitted_at__gte=start_dt,
+                submitted_at__lt=end_dt,
             )
 
             revenue_agg = revenue_qs.aggregate(
@@ -84,8 +95,8 @@ class ReportQuery:
 
             credit_agg = Receipt.objects.filter(
                 status=Receipt.CREDIT,
-                submitted_at__date__gte=start_date,
-                submitted_at__date__lte=end_date,
+                submitted_at__gte=start_dt,
+                submitted_at__lt=end_dt,
             ).aggregate(
                 total=Coalesce(Sum("total"), ZERO, output_field=DecimalField())
             )
@@ -93,8 +104,8 @@ class ReportQuery:
 
             refund_agg = Receipt.objects.filter(
                 status=Receipt.REFUNDED,
-                refunded_at__date__gte=start_date,
-                refunded_at__date__lte=end_date,
+                refunded_at__gte=start_dt,
+                refunded_at__lt=end_dt,
             ).aggregate(
                 total=Coalesce(Sum("total"), ZERO, output_field=DecimalField())
             )
@@ -105,8 +116,8 @@ class ReportQuery:
                 Payment.objects
                 .filter(
                     receipt__status__in=paid_statuses,
-                    created_at__date__gte=start_date,
-                    created_at__date__lte=end_date,
+                    created_at__gte=start_dt,
+                    created_at__lt=end_dt,
                 )
                 .values("method")
                 .annotate(
@@ -180,12 +191,13 @@ class ReportQuery:
         def fetch():
             from POS.models import OrderItem, Receipt
 
+            start_dt, end_dt = _datetime_range(start_date, end_date)
             rows = (
                 OrderItem.objects
                 .filter(
                     order__receipt__status__in=[Receipt.PAID, Receipt.CREDIT],
-                    order__receipt__submitted_at__date__gte=start_date,
-                    order__receipt__submitted_at__date__lte=end_date,
+                    order__receipt__submitted_at__gte=start_dt,
+                    order__receipt__submitted_at__lt=end_dt,
                 )
                 .exclude(product_id=0)
                 .values("product_id", "product_name")
@@ -234,9 +246,10 @@ class ReportQuery:
         def fetch():
             from expenses.models import ExpenseItem, ExpensePayment
 
+            start_dt, end_dt = _datetime_range(start_date, end_date)
             expense_qs = ExpenseItem.objects.filter(
-                created_at__date__gte=start_date,
-                created_at__date__lte=end_date,
+                created_at__gte=start_dt,
+                created_at__lt=end_dt,
             )
 
             total_agg = expense_qs.aggregate(
@@ -248,8 +261,8 @@ class ReportQuery:
             total_expenses = _dec(total_agg["total_expenses"])
 
             paid_agg = ExpensePayment.objects.filter(
-                expense__created_at__date__gte=start_date,
-                expense__created_at__date__lte=end_date,
+                expense__created_at__gte=start_dt,
+                expense__created_at__lt=end_dt,
             ).aggregate(
                 total_paid=Coalesce(
                     Sum("amount"), ZERO,
@@ -331,6 +344,7 @@ class ReportQuery:
         def fetch():
             from inventory.models import Product, StockMovement
 
+            start_dt, end_dt = _datetime_range(start_date, end_date)
             products = list(Product.objects.all().order_by("name"))
 
             all_time_movements = (
@@ -355,8 +369,8 @@ class ReportQuery:
             period_movements = (
                 StockMovement.objects
                 .filter(
-                    created_at__date__gte=start_date,
-                    created_at__date__lte=end_date,
+                    created_at__gte=start_dt,
+                    created_at__lt=end_dt,
                 )
                 .values("product_id")
                 .annotate(

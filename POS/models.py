@@ -45,6 +45,12 @@ class POSSession(models.Model):
     closing_cash = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     is_active    = models.BooleanField(default=True)
 
+    class Meta:
+        indexes = [
+            models.Index(fields=["employee", "opened_at"]),
+            models.Index(fields=["is_active", "opened_at"]),
+        ]
+
     def __str__(self):
         return f"Session {self.id} - {self.employee.name}"
 
@@ -98,6 +104,14 @@ class Receipt(models.Model):
     created_at  = models.DateTimeField(auto_now_add=True)
     updated_at  = models.DateTimeField(auto_now=True)
 
+    class Meta:
+        indexes = [
+            models.Index(fields=["session", "created_at"]),
+            models.Index(fields=["status", "submitted_at"]),
+            models.Index(fields=["created_at"]),
+            models.Index(fields=["created_by", "status", "created_at"]),
+        ]
+
     def __str__(self):
         return self.receipt_number
 
@@ -117,6 +131,11 @@ class Order(models.Model):
     is_saved    = models.BooleanField(default=True)
     is_refunded = models.BooleanField(default=False)
     created_at  = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["receipt", "created_at"]),
+        ]
 
     def __str__(self):
         return f"Order {self.id} ({self.receipt.receipt_number})"
@@ -162,6 +181,11 @@ class OrderItem(models.Model):
     client_id = models.UUIDField(null=True, blank=True, unique=True, db_index=True)
     created_at = models.DateTimeField(default=timezone.now)
 
+    class Meta:
+        indexes = [
+            models.Index(fields=["order", "created_at"]),
+        ]
+
     def __str__(self):
         return f"{self.product_name} x {self.quantity}"
 
@@ -184,6 +208,12 @@ class Payment(models.Model):
         related_name="payments_received"
     )
     created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["receipt", "created_at"]),
+            models.Index(fields=["created_at"]),
+        ]
 
     def __str__(self):
         return f"{self.method} - {self.amount}"
@@ -212,6 +242,11 @@ class CreditAccount(models.Model):
         related_name="settled_credits"
     )
     settled_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["is_settled", "due_date"]),
+        ]
 
     def __str__(self):
         return f"Credit {self.receipt.receipt_number}"
@@ -250,6 +285,12 @@ class POSStockMovement(models.Model):
         related_name="stock_movements",
     )
     created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["receipt", "created_at"]),
+            models.Index(fields=["product", "created_at"]),
+        ]
 
     def __str__(self):
         return f"Stock OUT {self.product.name} ({self.quantity})"
@@ -314,6 +355,10 @@ class MenuItem(models.Model):
 
     class Meta:
         ordering = ["-is_pinned", "name"]
+        indexes = [
+            models.Index(fields=["is_available", "price"]),
+            models.Index(fields=["category", "is_available"]),
+        ]
 
     def __str__(self):
         return f"{self.emoji} {self.name}"
