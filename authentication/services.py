@@ -167,16 +167,18 @@ def build_auth_payload(
             for role in employee.roles.all()
             for perm in role.permissions.all()
         })
+        refresh_token = issue_refresh_token(employee, schema_name)
 
     return {
-        "token":       token,
-        "user_id":     employee.id,
-        "name":        employee.name,
-        "email":       employee.email,
-        "roles":       roles,
-        "permissions": permissions,
-        "schema_name": schema_name,
-        "is_new_user": is_new_user,
+        "token":         token,
+        "refresh_token": refresh_token,
+        "user_id":       employee.id,
+        "name":          employee.name,
+        "email":         employee.email,
+        "roles":         roles,
+        "permissions":   permissions,
+        "schema_name":   schema_name,
+        "is_new_user":   is_new_user,
     }
 
 
