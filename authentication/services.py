@@ -1,7 +1,8 @@
-# authentication/services.py
+﻿# authentication/services.py
 
 import re
 import jwt
+import secrets
 import logging
 from datetime import timedelta
 
@@ -751,3 +752,196 @@ def complete_password_reset(email: str, pin: str, new_password: str) -> tuple:
     logger.info("Password reset completed for %s", email)
 
     return employee, schema_name
+
+# ======================================================
+# REFRESH TOKEN — SERVICE LAYER
+# ======================================================
+
+REFRESH_TOKEN_EXPIRES = getattr(
+    settings, "JWT_REFRESH_EXPIRES_SECONDS", 30 * 24 * 3600
+)
+
+
+def _create_refresh_token_db(employee, family_id: str) -> tuple:
+    """
+    Create and persist a new RefreshToken row for `employee`.
+    Returns (raw_token, RefreshToken_instance).
+    Must be called inside the correct tenant schema context.
+    """
+    from employees.models import RefreshToken
+
+    raw      = RefreshToken.generate_raw()
+    jti      = secrets.token_hex(32)          # 64-char hex jti
+    hashed   = RefreshToken.hash_token(raw)
+
+    rt = RefreshToken.objects.create(
+        employee   = employee,
+        jti        = jti,
+        token_hash = hashed,
+        family_id  = family_id,
+        expires_at = timezone.now() + timedelta(seconds=REFRESH_TOKEN_EXPIRES),
+    )
+    return raw, rt
+
+
+def _create_refresh_jwt(jti: str, schema_name: str) -> str:
+    """
+    Encode a minimal JWT whose only claim beyond standard ones is `jti`.
+    The actual secret is stored server-side; this JWT is just a signed
+    carrier so the client doesn't have to manage jti separately.
+    """
+    now = timezone.now()
+    payload = {
+        "jti":         jti,
+        "schema_name": schema_name,
+        "role":        "refresh",
+        "iat":         int(now.timestamp()),
+        "exp":         int((now + timedelta(seconds=REFRESH_TOKEN_EXPIRES)).timestamp()),
+    }
+    token = jwt.encode(payload, JWT_SECRET, algorithm=ALGORITHM)
+    if isinstance(token, bytes):
+        token = token.decode("utf-8")
+    return token
+
+
+def issue_refresh_token(employee, schema_name: str) -> str:
+    """
+    Issue a brand-new refresh token for `employee` (called at login).
+    A fresh `family_id` starts a new token family.
+    Must be called inside the correct tenant schema context.
+    Returns the refresh JWT string to give to the client.
+    """
+    import secrets as _secrets
+    family_id = _secrets.token_hex(16)
+    raw, rt   = _create_refresh_token_db(employee, family_id)
+    return _create_refresh_jwt(rt.jti, schema_name)
+
+
+def rotate_refresh_token(refresh_jwt: str) -> tuple:
+    """
+    Validate a refresh JWT, revoke the old token, and issue a new one.
+
+    Returns (employee, schema_name, new_access_token, new_refresh_jwt).
+
+    Raises ValueError with a descriptive message on any failure:
+      - expired / invalid JWT
+      - token not found in DB
+      - token revoked (replay detected → entire family revoked)
+      - token expired (DB-level TTL exceeded)
+      - employee inactive
+    """
+    from jwt import ExpiredSignatureError, InvalidTokenError, DecodeError
+    from employees.models import Employee, RefreshToken
+
+    # --- 1. Decode the JWT shell ---
+    try:
+        payload = jwt.decode(refresh_jwt, JWT_SECRET, algorithms=[ALGORITHM])
+    except ExpiredSignatureError:
+        raise ValueError("Refresh token has expired. Please log in again.")
+    except (InvalidTokenError, DecodeError):
+        raise ValueError("Invalid refresh token.")
+
+    if payload.get("role") != "refresh":
+        raise ValueError("Invalid refresh token.")
+
+    jti         = payload.get("jti")
+    schema_name = payload.get("schema_name")
+
+    if not jti or not schema_name:
+        raise ValueError("Malformed refresh token.")
+
+    # --- 2. Look up the DB record ---
+    with schema_context(schema_name):
+        try:
+            rt = RefreshToken.objects.select_related("employee").get(jti=jti)
+        except RefreshToken.DoesNotExist:
+            raise ValueError("Refresh token not found. Please log in again.")
+
+        # --- 3. Replay detection: revoked token used → revoke entire family ---
+        if rt.is_revoked:
+            logger.warning(
+                "Revoked refresh token replayed for employee %s schema %s — "
+                "revoking entire family %s",
+                rt.employee_id, schema_name, rt.family_id,
+            )
+            RefreshToken.objects.filter(
+                employee=rt.employee, family_id=rt.family_id
+            ).update(is_revoked=True)
+            raise ValueError(
+                "This refresh token has already been used. "
+                "If this was not you, please log in again immediately."
+            )
+
+        # --- 4. DB-level expiry check ---
+        if rt.is_expired:
+            rt.is_revoked = True
+            rt.save(update_fields=["is_revoked"])
+            raise ValueError("Refresh token has expired. Please log in again.")
+
+        employee = rt.employee
+        if not employee.is_active:
+            raise ValueError("Account is inactive.")
+
+        # --- 5. Revoke old token (rotation) ---
+        rt.is_revoked = True
+        rt.save(update_fields=["is_revoked"])
+
+        # --- 6. Issue new token in same family ---
+        raw_new, new_rt = _create_refresh_token_db(employee, rt.family_id)
+        new_refresh_jwt = _create_refresh_jwt(new_rt.jti, schema_name)
+
+        # --- 7. Issue new access token ---
+        new_access_token = create_jwt_token(employee, schema_name)
+
+        employee._jwt_schema_name = schema_name
+
+    return employee, schema_name, new_access_token, new_refresh_jwt
+
+
+def revoke_refresh_token(refresh_jwt: str) -> None:
+    """
+    Revoke a single refresh token (used by logout).
+    Silently succeeds if the token is already revoked or not found.
+    """
+    from jwt import ExpiredSignatureError, InvalidTokenError, DecodeError
+    from employees.models import RefreshToken
+
+    try:
+        payload = jwt.decode(
+            refresh_jwt, JWT_SECRET, algorithms=[ALGORITHM],
+            options={"verify_exp": False},   # allow logout of expired tokens
+        )
+    except (InvalidTokenError, DecodeError):
+        return   # nothing to revoke
+
+    if payload.get("role") != "refresh":
+        return
+
+    jti         = payload.get("jti")
+    schema_name = payload.get("schema_name")
+
+    if not jti or not schema_name:
+        return
+
+    with schema_context(schema_name):
+        RefreshToken.objects.filter(jti=jti).update(is_revoked=True)
+        logger.debug("Revoked refresh token jti=%s", jti)
+
+
+def revoke_all_refresh_tokens(employee, schema_name: str) -> int:
+    """
+    Revoke ALL active refresh tokens for `employee` in `schema_name`.
+    Useful for 'log out from all devices'. Returns count revoked.
+    Must be called inside the correct tenant schema context.
+    """
+    from employees.models import RefreshToken
+
+    with schema_context(schema_name):
+        count = RefreshToken.objects.filter(
+            employee=employee, is_revoked=False
+        ).update(is_revoked=True)
+    logger.info(
+        "Revoked %d refresh token(s) for employee %s schema %s",
+        count, employee.id, schema_name,
+    )
+    return count

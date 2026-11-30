@@ -216,8 +216,9 @@ GRAPHQL_MAX_DEPTH = config('GRAPHQL_MAX_DEPTH', default=12, cast=int)
 # ======================================================
 # JWT
 # ======================================================
-JWT_ALGORITHM             = "HS256"
-JWT_ACCESS_EXPIRES_SECONDS = 3600  # 1 hour
+JWT_ALGORITHM              = "HS256"
+JWT_ACCESS_EXPIRES_SECONDS  = 3600          # 1 hour
+JWT_REFRESH_EXPIRES_SECONDS = 30 * 24 * 3600  # 30 days
 AUTH_PIN_MAX_ATTEMPTS = config('AUTH_PIN_MAX_ATTEMPTS', default=5, cast=int)
 
 

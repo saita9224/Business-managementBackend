@@ -17,6 +17,9 @@ from .services import (
     complete_pending_registration,
     create_password_reset_request,
     complete_password_reset,
+    rotate_refresh_token,
+    revoke_refresh_token,
+    revoke_all_refresh_tokens,
 )
 
 from .email_service import (
@@ -31,9 +34,14 @@ from backend.throttling import (
 )
 
 
+# ======================================================
+# PAYLOAD TYPES
+# ======================================================
+
 @strawberry.type
 class LoginPayload:
     token:             str
+    refresh_token:     str
     user_id:           int
     name:              str
     email:             str
@@ -73,14 +81,15 @@ class RequestRegistrationPayload:
 
 @strawberry.type
 class VerifyRegistrationPayload:
-    token:       str
-    user_id:     int
-    name:        str
-    email:       str
-    roles:       list[str]
-    permissions: list[str]
-    schema_name: str
-    is_new_user: bool
+    token:         str
+    refresh_token: str
+    user_id:       int
+    name:          str
+    email:         str
+    roles:         list[str]
+    permissions:   list[str]
+    schema_name:   str
+    is_new_user:   bool
 
 
 @strawberry.type
@@ -91,14 +100,30 @@ class RequestPasswordResetPayload:
 
 @strawberry.type
 class ResetPasswordPayload:
-    token:       str
-    user_id:     int
-    name:        str
-    email:       str
-    roles:       list[str]
-    permissions: list[str]
-    schema_name: str
+    token:         str
+    refresh_token: str
+    user_id:       int
+    name:          str
+    email:         str
+    roles:         list[str]
+    permissions:   list[str]
+    schema_name:   str
 
+
+@strawberry.type
+class RefreshTokenPayload:
+    token:         str
+    refresh_token: str
+
+
+@strawberry.type
+class LogoutPayload:
+    message: str
+
+
+# ======================================================
+# MUTATIONS
+# ======================================================
 
 @strawberry.type
 class AuthMutation:
@@ -113,10 +138,14 @@ class AuthMutation:
         """
         Checks the password-email pair against every business where
         this email exists. If it's valid in exactly one, logs in
-        directly (unchanged behavior for the common case). If it's
+        directly (unchanged behaviour for the common case). If it's
         valid in more than one, returns a LoginChoicePayload instead
         of issuing a token — the client must then call
         loginWithBusiness with the chosen schemaName.
+
+        On success returns both a short-lived access token (1 h) and a
+        long-lived refresh token (30 d) that can be exchanged for a
+        new access token without re-entering credentials.
         """
         rate_limit_login(info, email)
         email_clean = email.strip().lower()
@@ -126,10 +155,6 @@ class AuthMutation:
         if not matches:
             raise GraphQLError("Invalid email or password")
 
-        # Check the password against every match — password is what
-        # discriminates which business the user means, before we ever
-        # ask them to choose. Most logins only match one business, so
-        # this resolves immediately without any ambiguity prompt.
         valid_matches = [
             m for m in matches
             if m["employee"].check_password(password)
@@ -145,6 +170,7 @@ class AuthMutation:
             )
             return LoginPayload(
                 token=             data["token"],
+                refresh_token=     data["refresh_token"],
                 user_id=           data["user_id"],
                 name=              data["name"],
                 email=             data["email"],
@@ -155,8 +181,7 @@ class AuthMutation:
             )
 
         # Same email + same password valid in 2+ businesses — ask the
-        # user to choose. No token is issued here since we don't yet
-        # know which tenant's permissions should be in it.
+        # user to choose. No token is issued until they pick.
         return LoginChoicePayload(
             message="This email is used in more than one business. Please choose which one to log in to.",
             choices=[
@@ -180,7 +205,7 @@ class AuthMutation:
         Second step of the disambiguation flow: the client already
         knows (from a prior LoginChoicePayload) that this email +
         password is valid in this specific schema. Re-validates and
-        issues a token scoped to that business.
+        issues both tokens scoped to that business.
         """
         rate_limit_login(info, email)
         employee = await sync_to_async(find_employee_by_email_in_schema)(
@@ -199,6 +224,7 @@ class AuthMutation:
 
         return LoginPayload(
             token=             data["token"],
+            refresh_token=     data["refresh_token"],
             user_id=           data["user_id"],
             name=              data["name"],
             email=             data["email"],
@@ -206,6 +232,74 @@ class AuthMutation:
             permissions=       data["permissions"],
             schema_name=       data["schema_name"],
             is_email_verified= employee.is_email_verified,
+        )
+
+    @strawberry.mutation
+    async def refresh_token(
+        self,
+        info:          Info,
+        refresh_token: str,
+    ) -> RefreshTokenPayload:
+        """
+        Exchange a valid refresh token for a new access token and a
+        new refresh token (rotation). The old refresh token is
+        immediately invalidated.
+
+        If a revoked refresh token is replayed the entire token family
+        is revoked (compromise detection) and an error is returned.
+        """
+        try:
+            _employee, _schema, new_access, new_refresh = await sync_to_async(
+                rotate_refresh_token
+            )(refresh_token)
+        except ValueError as exc:
+            raise GraphQLError(str(exc))
+
+        return RefreshTokenPayload(
+            token=         new_access,
+            refresh_token= new_refresh,
+        )
+
+    @strawberry.mutation
+    async def logout(
+        self,
+        info:          Info,
+        refresh_token: str,
+    ) -> LogoutPayload:
+        """
+        Revoke the given refresh token. The access token (which is
+        stateless) will continue to work until it expires naturally
+        (max 1 h), but no new access tokens can be obtained from this
+        refresh token.
+
+        For immediate full logout from all devices use logoutAll.
+        """
+        await sync_to_async(revoke_refresh_token)(refresh_token)
+        return LogoutPayload(message="Logged out successfully.")
+
+    @strawberry.mutation
+    async def logout_all(
+        self,
+        info: Info,
+    ) -> LogoutPayload:
+        """
+        Revoke ALL refresh tokens for the currently authenticated
+        employee (log out from every device at once).
+        Requires a valid access token (Bearer header).
+        """
+        user = getattr(info.context, "user", None) or (
+            info.context.get("user") if isinstance(info.context, dict) else None
+        )
+        if not user:
+            raise GraphQLError("Authentication required.")
+
+        schema_name = getattr(user, "_jwt_schema_name", None)
+        if not schema_name:
+            raise GraphQLError("Cannot determine tenant schema.")
+
+        count = await sync_to_async(revoke_all_refresh_tokens)(user, schema_name)
+        return LogoutPayload(
+            message=f"Logged out from {count} device(s)."
         )
 
     @strawberry.mutation
@@ -282,14 +376,15 @@ class AuthMutation:
         )
 
         return VerifyRegistrationPayload(
-            token=       data["token"],
-            user_id=     data["user_id"],
-            name=        data["name"],
-            email=       data["email"],
-            roles=       data["roles"],
-            permissions= data["permissions"],
-            schema_name= data["schema_name"],
-            is_new_user= True,
+            token=         data["token"],
+            refresh_token= data["refresh_token"],
+            user_id=       data["user_id"],
+            name=          data["name"],
+            email=         data["email"],
+            roles=         data["roles"],
+            permissions=   data["permissions"],
+            schema_name=   data["schema_name"],
+            is_new_user=   True,
         )
 
     @strawberry.mutation
@@ -344,11 +439,12 @@ class AuthMutation:
         )
 
         return ResetPasswordPayload(
-            token=       data["token"],
-            user_id=     data["user_id"],
-            name=        data["name"],
-            email=       data["email"],
-            roles=       data["roles"],
-            permissions= data["permissions"],
-            schema_name= data["schema_name"],
+            token=         data["token"],
+            refresh_token= data["refresh_token"],
+            user_id=       data["user_id"],
+            name=          data["name"],
+            email=         data["email"],
+            roles=         data["roles"],
+            permissions=   data["permissions"],
+            schema_name=   data["schema_name"],
         )

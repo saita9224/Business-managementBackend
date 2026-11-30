@@ -28,14 +28,15 @@ from authentication.services import (
 
 @strawberry.type
 class GoogleAuthPayload:
-    token:       str
-    user_id:     int
-    name:        str
-    email:       str
-    roles:       list[str]
-    permissions: list[str]
-    schema_name: str   # subdomain the app uses for all future requests
-    is_new_user: bool  # true when a brand-new Business was just created
+    token:         str
+    refresh_token: str
+    user_id:       int
+    name:          str
+    email:         str
+    roles:         list[str]
+    permissions:   list[str]
+    schema_name:   str   # subdomain the app uses for all future requests
+    is_new_user:   bool  # true when a brand-new Business was just created
 
 
 def _reload_employee_with_roles(employee, schema_name):
