@@ -87,7 +87,7 @@ class PendingRegistration(models.Model):
 
 
 class PasswordResetRequest(models.Model):
-    email       = models.EmailField(unique=True, db_index=True)
+    email       = models.EmailField(db_index=True)
     schema_name = models.CharField(max_length=63, blank=True, default="")
     pin         = models.CharField(max_length=128)
     attempts    = models.PositiveSmallIntegerField(default=0)
@@ -96,6 +96,12 @@ class PasswordResetRequest(models.Model):
 
     class Meta:
         app_label = 'tenants'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['email', 'schema_name'],
+                name='unique_password_reset_email_schema',
+            ),
+        ]
 
     def save(self, *args, **kwargs):
         if not self.pk:

@@ -1,4 +1,4 @@
-﻿# authentication/services.py
+# authentication/services.py
 
 import re
 import jwt
@@ -662,45 +662,91 @@ def complete_pending_registration(
     return employee, schema_name
 
 
-def create_password_reset_request(email: str) -> tuple:
-    from tenants.models import PasswordResetRequest
+def create_password_reset_request(
+    email: str,
+    schema_name: str | None = None,
+) -> tuple:
+    from tenants.models import Business, PasswordResetRequest
     from authentication.models import generate_pin
 
-    employee, schema_name = find_employee_by_email(email)
+    schema_clean = (schema_name or "").strip()
 
-    if not employee:
-        raise ValueError("No active account found for this email.")
+    if schema_clean:
+        employee = find_employee_by_email_in_schema(email, schema_clean)
+        if not employee:
+            raise ValueError("No active account found for this email.")
+        target_schema = schema_clean
+        business_name = (
+            Business.objects.filter(schema_name=schema_clean)
+            .values_list("name", flat=True)
+            .first()
+        )
+    else:
+        matches = find_all_employees_by_email(email)
+        if not matches:
+            raise ValueError("No active account found for this email.")
+        if len(matches) == 1:
+            employee = matches[0]["employee"]
+            target_schema = matches[0]["schema_name"]
+            business_name = matches[0]["business_name"]
+        else:
+            # Ambiguous email across multiple businesses: defer schema
+            # selection until after PIN verification so we don't leak
+            # business membership to unauthenticated callers.
+            employee = matches[0]["employee"]
+            target_schema = ""
+            business_name = None
 
     pin = generate_pin()
 
-    # Preserve attempts across re-requests (see create_pending_registration)
-    # and record the target schema so complete_password_reset does not
-    # have to re-resolve the email — which is ambiguous when the same
-    # email exists in multiple tenants.
-    existing = PasswordResetRequest.objects.filter(email__iexact=email).first()
+    # Preserve attempts across re-requests and scope by (email, schema_name)
+    # so concurrent reset requests for different businesses don't collide.
+    existing = PasswordResetRequest.objects.filter(
+        email__iexact=email,
+        schema_name=target_schema,
+    ).first()
     if existing:
         existing.pin = _hash_pin(pin)
         existing.expires_at = timezone.now() + timedelta(minutes=15)
-        existing.schema_name = schema_name
-        existing.save(update_fields=["pin", "expires_at", "schema_name"])
+        existing.save(update_fields=["pin", "expires_at"])
     else:
         PasswordResetRequest.objects.create(
             email=email,
             pin=_hash_pin(pin),
-            schema_name=schema_name,
+            schema_name=target_schema,
         )
 
     logger.info("Created password reset request for %s", email)
 
-    return employee, schema_name, pin
+    return employee, target_schema, business_name, pin
 
 
-def verify_password_reset_pin(email: str, pin: str):
+def verify_password_reset_pin(
+    email: str,
+    pin: str,
+    schema_name: str = "",
+):
     from tenants.models import PasswordResetRequest
 
-    try:
-        request = PasswordResetRequest.objects.get(email__iexact=email)
-    except PasswordResetRequest.DoesNotExist:
+    request = None
+    if schema_name:
+        request = PasswordResetRequest.objects.filter(
+            email__iexact=email,
+            schema_name=schema_name,
+        ).first()
+    if request is None:
+        request = PasswordResetRequest.objects.filter(
+            email__iexact=email,
+            schema_name="",
+        ).first()
+    if request is None and not schema_name:
+        # Fallback for single-business requests when schema_name was
+        # recorded at request time and omitted on verify/reset.
+        qs = PasswordResetRequest.objects.filter(email__iexact=email)
+        if qs.count() == 1:
+            request = qs.first()
+
+    if request is None:
         raise ValueError(
             "No password reset was requested for this email. "
             "Please start again."
@@ -721,25 +767,51 @@ def verify_password_reset_pin(email: str, pin: str):
     return request
 
 
-def complete_password_reset(email: str, pin: str, new_password: str) -> tuple:
-    reset_request = verify_password_reset_pin(email, pin)
+def complete_password_reset(
+    email: str,
+    pin: str,
+    new_password: str,
+    schema_name: str | None = None,
+) -> dict:
+    schema_clean = (schema_name or "").strip()
+    reset_request = verify_password_reset_pin(email, pin, schema_clean)
 
     _validate_new_password(new_password)
 
-    # Prefer the schema recorded when the reset was requested — the
-    # email may exist in multiple tenants and re-resolving could pick
-    # the wrong one. Fall back to email lookup for legacy rows.
-    schema_name = getattr(reset_request, "schema_name", "") or ""
-    if schema_name:
-        employee = find_employee_by_email_in_schema(email, schema_name)
+    recorded_schema = getattr(reset_request, "schema_name", "") or ""
+    if recorded_schema:
+        if schema_clean and schema_clean != recorded_schema:
+            raise ValueError("Reset PIN does not match the selected business.")
+        target_schema = recorded_schema
+    elif schema_clean:
+        target_schema = schema_clean
     else:
-        employee, schema_name = find_employee_by_email(email)
+        matches = find_all_employees_by_email(email)
+        if len(matches) > 1:
+            # Keep reset_request alive so the user can resubmit with the
+            # chosen schema_name without requesting a new PIN.
+            return {
+                "choices": [
+                    {
+                        "schema_name": m["schema_name"],
+                        "business_name": m["business_name"],
+                    }
+                    for m in matches
+                ]
+            }
+        if len(matches) == 1:
+            target_schema = matches[0]["schema_name"]
+        else:
+            reset_request.delete()
+            raise ValueError("Account no longer exists.")
+
+    employee = find_employee_by_email_in_schema(email, target_schema)
 
     if not employee:
         reset_request.delete()
         raise ValueError("Account no longer exists.")
 
-    with schema_context(schema_name):
+    with schema_context(target_schema):
         employee.set_password(new_password)
         employee.save(update_fields=["password"])
 
@@ -751,9 +823,9 @@ def complete_password_reset(email: str, pin: str, new_password: str) -> tuple:
 
     reset_request.delete()
 
-    logger.info("Password reset completed for %s", email)
+    logger.info("Password reset completed for %s in %s", email, target_schema)
 
-    return employee, schema_name
+    return {"employee": employee, "schema_name": target_schema}
 
 # ======================================================
 # REFRESH TOKEN — SERVICE LAYER

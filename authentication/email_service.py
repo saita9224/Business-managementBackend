@@ -170,12 +170,32 @@ This PIN expires in 30 minutes.
         raise
 
 
-def send_password_reset_pin(email: str, name: str, pin: str) -> None:
-    subject = "Reset your Hoppers password"
+def send_password_reset_pin(
+    email: str,
+    name: str,
+    pin: str,
+    business_name: str | None = None,
+) -> None:
+    subject = (
+        f"Reset your Hoppers password ({business_name})"
+        if business_name
+        else "Reset your Hoppers password"
+    )
+    account_desc = (
+        f'your Hoppers account for "{business_name}"'
+        if business_name
+        else "your Hoppers account"
+    )
+    account_desc_html = (
+        f"your Hoppers account for <strong>{business_name}</strong> "
+        f"(<strong>{email}</strong>)"
+        if business_name
+        else f"your Hoppers account (<strong>{email}</strong>)"
+    )
 
     message = f"""Hello {name},
 
-We received a request to reset the password for your Hoppers account.
+We received a request to reset the password for {account_desc}.
 
 Your password reset PIN is:
 
@@ -193,8 +213,8 @@ Your password will not be changed.
 <div style="font-family: sans-serif; max-width: 480px; margin: 0 auto; padding: 32px;">
   <h2 style="color: #0f172a; margin-bottom: 8px;">Reset your password</h2>
   <p style="color: #475569;">
-    We received a request to reset the password for your Hoppers account
-    (<strong>{email}</strong>).
+    We received a request to reset the password for {account_desc_html}.
+
   </p>
   <div style="
     background: #f1f5f9;

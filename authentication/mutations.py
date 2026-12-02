@@ -111,6 +111,23 @@ class ResetPasswordPayload:
 
 
 @strawberry.type
+class PasswordResetChoicePayload:
+    """
+    Returned instead of ResetPasswordPayload when the email exists in
+    more than one business and no schemaName was supplied. The client
+    must re-submit resetPassword with the chosen schemaName.
+    """
+    message: str
+    choices: list[BusinessChoice]
+
+
+ResetPasswordResult = strawberry.union(
+    "ResetPasswordResult",
+    (ResetPasswordPayload, PasswordResetChoicePayload),
+)
+
+
+@strawberry.type
 class RefreshTokenPayload:
     token:         str
     refresh_token: str
@@ -311,15 +328,6 @@ class AuthMutation:
     ) -> RequestRegistrationPayload:
 
         rate_limit_registration(info, email)
-        existing, _ = await sync_to_async(
-            find_employee_by_email
-        )(email.strip().lower())
-
-        if existing:
-            raise GraphQLError(
-                "An account with this email already exists. "
-                "Please log in instead."
-            )
 
         pin = await sync_to_async(
             create_pending_registration
@@ -392,17 +400,20 @@ class AuthMutation:
         self,
         info: Info,
         email: str,
+        schema_name: typing.Optional[str] = None,
     ) -> RequestPasswordResetPayload:
         rate_limit_auth_flow(info, "pwresetreq", email)
+        email_clean = email.strip().lower()
         try:
-            employee, schema_name, pin = await sync_to_async(
+            employee, _schema, business_name, pin = await sync_to_async(
                 create_password_reset_request
-            )(email.strip().lower())
+            )(email_clean, schema_name)
 
             await sync_to_async(send_password_reset_pin)(
-                email=email.strip().lower(),
+                email=email_clean,
                 name=employee.name,
                 pin=pin,
+                business_name=business_name,
             )
 
         except ValueError:
@@ -410,7 +421,7 @@ class AuthMutation:
 
         return RequestPasswordResetPayload(
             message="If an account exists for this email, a reset PIN has been sent.",
-            email=email.strip().lower(),
+            email=email_clean,
         )
 
     @strawberry.mutation
@@ -420,22 +431,36 @@ class AuthMutation:
         email:        str,
         pin:          str,
         new_password: str,
-    ) -> ResetPasswordPayload:
+        schema_name:  typing.Optional[str] = None,
+    ) -> ResetPasswordResult:
 
         rate_limit_auth_flow(info, "pwreset", email)
         try:
-            employee, schema_name = await sync_to_async(
+            result = await sync_to_async(
                 complete_password_reset
             )(
                 email.strip().lower(),
                 pin.strip(),
                 new_password,
+                schema_name,
             )
         except ValueError as exc:
             raise GraphQLError(str(exc))
 
+        if "choices" in result:
+            return PasswordResetChoicePayload(
+                message="This email is used in more than one business. Please choose which one to reset.",
+                choices=[
+                    BusinessChoice(
+                        schema_name=c["schema_name"],
+                        business_name=c["business_name"],
+                    )
+                    for c in result["choices"]
+                ],
+            )
+
         data = await sync_to_async(build_auth_payload)(
-            employee, schema_name
+            result["employee"], result["schema_name"]
         )
 
         return ResetPasswordPayload(
