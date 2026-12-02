@@ -84,6 +84,7 @@ TENANT_DOMAIN_SUFFIX = config('TENANT_DOMAIN_SUFFIX', default='localhost')
 MIDDLEWARE = [
     'django_tenants.middleware.main.TenantMainMiddleware',
     'backend.tenant_middleware.XTenantMiddleware',  
+    'backend.logging_context.RequestLoggingMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',

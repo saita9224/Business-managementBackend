@@ -18,7 +18,7 @@ from sync.queries          import SyncQuery
 
 from tenants.schema     import TenantQuery, TenantMutation
 from .middleware import JWTMiddleware
-from .extensions import DepthLimitExtension
+from .extensions import DepthLimitExtension, GraphQLLoggingExtension
 
 
 @strawberry.type
@@ -55,5 +55,5 @@ class Mutation(
 schema = strawberry.Schema(
     query=Query,
     mutation=Mutation,
-    extensions=[DepthLimitExtension, JWTMiddleware],
+    extensions=[DepthLimitExtension, JWTMiddleware, GraphQLLoggingExtension],
 )

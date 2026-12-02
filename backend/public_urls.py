@@ -13,6 +13,7 @@ from authentication.social_mutations import SocialAuthMutation
 from authentication.mutations import AuthMutation
 
 
+from backend.extensions import DepthLimitExtension, GraphQLLoggingExtension
 from backend.graphql_context import inject_dataloaders
 from backend.schema        import schema
 
@@ -36,6 +37,7 @@ class PublicMutation(SocialAuthMutation, AuthMutation):
 public_schema = strawberry.Schema(
     query=PublicQuery,
     mutation=PublicMutation,
+    extensions=[DepthLimitExtension, GraphQLLoggingExtension],
 )
 
 
@@ -149,6 +151,7 @@ def _extract_bearer_token(info) -> str | None:
 super_admin_schema = strawberry.Schema(
     query=SuperAdminQuery,
     mutation=SuperAdminMutation,
+    extensions=[DepthLimitExtension, GraphQLLoggingExtension],
 )
 
 
