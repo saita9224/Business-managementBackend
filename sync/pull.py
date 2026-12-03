@@ -8,8 +8,19 @@ from django.db.models import Sum, Q, Value, DecimalField
 from django.db.models.functions import Coalesce
 
 from inventory.models import Product, Category, StockMovement
-from POS.models import Receipt, Order, OrderItem, Payment, MenuCategory, MenuItem
-from expenses.models import ExpenseItem
+from POS.models import (
+    Receipt,
+    Order,
+    OrderItem,
+    Payment,
+    MenuCategory,
+    MenuItem,
+    POSSession,
+    CreditAccount,
+    CashMovement,
+)
+from expenses.models import ExpenseItem, ExpensePayment
+from hr.models import AttendanceRecord, LeaveRequest, SalaryRecord, SalaryPayment
 
 
 def _parse_timestamp(last_pulled_at: Optional[float]) -> Optional[datetime]:
@@ -172,7 +183,151 @@ def serialize_stock_movement(sm: StockMovement) -> Dict[str, Any]:
     }
 
 
-def get_table_changes(model_cls, serializer, since_dt: Optional[datetime], has_updated_at: bool = False, queryset_fn=None) -> Dict[str, Any]:
+def serialize_expense_payment(ep: ExpensePayment) -> Dict[str, Any]:
+    return {
+        "id": str(ep.id),
+        "client_id": str(ep.client_id) if ep.client_id else None,
+        "expense_id": str(ep.expense_id),
+        "amount": str(ep.amount),
+        "method": ep.method,
+        "reference": ep.reference,
+        "paid_by_id": str(ep.paid_by_id) if ep.paid_by_id else None,
+        "pos_session_id": str(ep.pos_session_id) if ep.pos_session_id else None,
+        "paid_at": _to_epoch_ms(ep.paid_at),
+    }
+
+
+def serialize_pos_session(s: POSSession) -> Dict[str, Any]:
+    return {
+        "id": str(s.id),
+        "client_id": str(s.client_id) if s.client_id else None,
+        "employee_id": str(s.employee_id),
+        "opening_cash": str(s.opening_cash),
+        "closing_cash": str(s.closing_cash) if s.closing_cash is not None else None,
+        "is_active": s.is_active,
+        "opened_at": _to_epoch_ms(s.opened_at),
+        "closed_at": _to_epoch_ms(s.closed_at),
+    }
+
+
+def serialize_credit_account(c: CreditAccount) -> Dict[str, Any]:
+    return {
+        "id": str(c.id),
+        "client_id": str(c.client_id) if c.client_id else None,
+        "receipt_id": str(c.receipt_id),
+        "customer_name": c.customer_name,
+        "customer_phone": c.customer_phone,
+        "credit_amount": str(c.credit_amount),
+        "due_date": c.due_date.isoformat() if c.due_date else None,
+        "is_settled": c.is_settled,
+        "settled_at": _to_epoch_ms(c.settled_at),
+        "created_at": _to_epoch_ms(c.created_at),
+        "updated_at": _to_epoch_ms(c.updated_at),
+    }
+
+
+def serialize_cash_movement(cm: CashMovement) -> Dict[str, Any]:
+    return {
+        "id": str(cm.id),
+        "client_id": str(cm.client_id) if cm.client_id else None,
+        "pos_session_id": str(cm.pos_session_id) if cm.pos_session_id else None,
+        "recorded_by_id": str(cm.recorded_by_id) if cm.recorded_by_id else None,
+        "direction": cm.direction,
+        "category": cm.category,
+        "amount": str(cm.amount),
+        "method": cm.method,
+        "reference": cm.reference,
+        "notes": cm.notes,
+        "receipt_id": str(cm.receipt_id) if cm.receipt_id else None,
+        "expense_payment_id": str(cm.expense_payment_id) if cm.expense_payment_id else None,
+        "salary_payment_id": str(cm.salary_payment_id) if cm.salary_payment_id else None,
+        "occurred_at": _to_epoch_ms(cm.occurred_at),
+        "created_at": _to_epoch_ms(cm.created_at),
+    }
+
+
+def serialize_attendance_record(ar: AttendanceRecord) -> Dict[str, Any]:
+    return {
+        "id": str(ar.id),
+        "checkin_client_id": ar.checkin_client_id,
+        "checkout_client_id": ar.checkout_client_id,
+        "employee_id": str(ar.employee_id),
+        "date": ar.date.isoformat(),
+        "time_in": ar.time_in.isoformat() if ar.time_in else None,
+        "time_out": ar.time_out.isoformat() if ar.time_out else None,
+        "status": ar.status,
+        "source": ar.source,
+        "notes": ar.notes,
+        "recorded_by_id": str(ar.recorded_by_id) if ar.recorded_by_id else None,
+        "created_at": _to_epoch_ms(ar.created_at),
+        "updated_at": _to_epoch_ms(ar.updated_at),
+    }
+
+
+def serialize_leave_request(lr: LeaveRequest) -> Dict[str, Any]:
+    return {
+        "id": str(lr.id),
+        "client_id": lr.client_id,
+        "employee_id": str(lr.employee_id),
+        "leave_type": lr.leave_type,
+        "start_date": lr.start_date.isoformat(),
+        "end_date": lr.end_date.isoformat(),
+        "reason": lr.reason,
+        "status": lr.status,
+        "reviewed_by_id": str(lr.reviewed_by_id) if lr.reviewed_by_id else None,
+        "reviewed_at": _to_epoch_ms(lr.reviewed_at),
+        "review_notes": lr.review_notes,
+        "created_at": _to_epoch_ms(lr.created_at),
+        "updated_at": _to_epoch_ms(lr.updated_at),
+    }
+
+
+def serialize_salary_record(sr: SalaryRecord) -> Dict[str, Any]:
+    return {
+        "id": str(sr.id),
+        "employee_id": str(sr.employee_id),
+        "period_year": sr.period_year,
+        "period_month": sr.period_month,
+        "base_monthly": str(sr.base_monthly),
+        "working_days": sr.working_days,
+        "days_present": str(sr.days_present),
+        "days_on_leave": str(sr.days_on_leave),
+        "gross_amount": str(sr.gross_amount),
+        "deductions": str(sr.deductions),
+        "net_amount": str(sr.net_amount),
+        "total_paid": str(sr.total_paid),
+        "balance": str(sr.balance),
+        "status": sr.status,
+        "approved_by_id": str(sr.approved_by_id) if sr.approved_by_id else None,
+        "approved_at": _to_epoch_ms(sr.approved_at),
+        "created_at": _to_epoch_ms(sr.created_at),
+        "updated_at": _to_epoch_ms(sr.updated_at),
+    }
+
+
+def serialize_salary_payment(sp: SalaryPayment) -> Dict[str, Any]:
+    return {
+        "id": str(sp.id),
+        "client_id": str(sp.client_id) if sp.client_id else None,
+        "salary_record_id": str(sp.salary_record_id),
+        "amount": str(sp.amount),
+        "payment_method": sp.payment_method,
+        "reference": sp.reference,
+        "notes": sp.notes,
+        "paid_by_id": str(sp.paid_by_id) if sp.paid_by_id else None,
+        "paid_at": _to_epoch_ms(sp.paid_at),
+    }
+
+
+def get_table_changes(
+    model_cls,
+    serializer,
+    since_dt: Optional[datetime],
+    has_updated_at: bool = False,
+    queryset_fn=None,
+    created_field: str = "created_at",
+    updated_field: str = "updated_at",
+) -> Dict[str, Any]:
     def base_qs():
         qs = model_cls.objects.all()
         if queryset_fn:
@@ -188,15 +343,17 @@ def get_table_changes(model_cls, serializer, since_dt: Optional[datetime], has_u
         }
 
     if has_updated_at:
-        created_objs = list(base_qs().filter(created_at__gt=since_dt))
-        updated_objs = list(base_qs().filter(updated_at__gt=since_dt, created_at__lte=since_dt))
+        created_objs = list(base_qs().filter(**{f"{created_field}__gt": since_dt}))
+        updated_objs = list(
+            base_qs().filter(**{f"{updated_field}__gt": since_dt, f"{created_field}__lte": since_dt})
+        )
         return {
             "created": [serializer(obj) for obj in created_objs],
             "updated": [serializer(obj) for obj in updated_objs],
             "deleted": [],
         }
     else:
-        created_objs = list(base_qs().filter(created_at__gt=since_dt))
+        created_objs = list(base_qs().filter(**{f"{created_field}__gt": since_dt}))
         return {
             "created": [serializer(obj) for obj in created_objs],
             "updated": [],
@@ -213,12 +370,20 @@ TABLE_PERMISSIONS = {
     "categories":        "inventory.product.view",
     "menu_categories":   "pos.create_order",
     "menu_items":        "pos.create_order",
+    "pos_sessions":      "pos.view_orders",
     "receipts":          "pos.view_orders",
     "orders":            "pos.view_orders",
     "order_items":       "pos.view_orders",
     "payments":          "pos.view_payments",
+    "credit_accounts":   "pos.view_payments",
+    "cash_movements":    "pos.cash_movement",
     "expenses":          "expenses.view",
+    "expense_payments":  "expenses.view",
     "stock_movements":   "inventory.stock.view",
+    "attendance_records": "hr.view_attendance",
+    "leave_requests":     "hr.view_leave",
+    "salary_records":     "hr.view_salary",
+    "salary_payments":    "hr.view_salary",
 }
 
 _EMPTY_CHANGES = {"created": [], "updated": [], "deleted": []}
@@ -273,12 +438,20 @@ def extract_pull_changes(last_pulled_at: Optional[float], user=None) -> Dict[str
         "categories": get_table_changes(Category, serialize_category, since_dt, has_updated_at=True) if allowed("categories") else dict(_EMPTY_CHANGES),
         "menu_categories": get_table_changes(MenuCategory, serialize_menu_category, since_dt, has_updated_at=True) if allowed("menu_categories") else dict(_EMPTY_CHANGES),
         "menu_items": get_table_changes(MenuItem, serialize_menu_item, since_dt, has_updated_at=True) if allowed("menu_items") else dict(_EMPTY_CHANGES),
+        "pos_sessions": get_table_changes(POSSession, serialize_pos_session, since_dt, has_updated_at=True, created_field="opened_at", updated_field="closed_at") if allowed("pos_sessions") else dict(_EMPTY_CHANGES),
         "receipts": get_table_changes(Receipt, serialize_receipt, since_dt, has_updated_at=True) if allowed("receipts") else dict(_EMPTY_CHANGES),
         "orders": get_table_changes(Order, serialize_order, since_dt, has_updated_at=False) if allowed("orders") else dict(_EMPTY_CHANGES),
         "order_items": get_table_changes(OrderItem, serialize_order_item, since_dt, has_updated_at=False) if allowed("order_items") else dict(_EMPTY_CHANGES),
         "payments": get_table_changes(Payment, serialize_payment, since_dt, has_updated_at=False) if allowed("payments") else dict(_EMPTY_CHANGES),
+        "credit_accounts": get_table_changes(CreditAccount, serialize_credit_account, since_dt, has_updated_at=True) if allowed("credit_accounts") else dict(_EMPTY_CHANGES),
+        "cash_movements": get_table_changes(CashMovement, serialize_cash_movement, since_dt, has_updated_at=False) if allowed("cash_movements") else dict(_EMPTY_CHANGES),
         "expenses": get_table_changes(ExpenseItem, serialize_expense, since_dt, has_updated_at=False, queryset_fn=_expenses_prefetch) if allowed("expenses") else dict(_EMPTY_CHANGES),
+        "expense_payments": get_table_changes(ExpensePayment, serialize_expense_payment, since_dt, has_updated_at=False, created_field="paid_at") if allowed("expense_payments") else dict(_EMPTY_CHANGES),
         "stock_movements": get_table_changes(StockMovement, serialize_stock_movement, since_dt, has_updated_at=False) if allowed("stock_movements") else dict(_EMPTY_CHANGES),
+        "attendance_records": get_table_changes(AttendanceRecord, serialize_attendance_record, since_dt, has_updated_at=True) if allowed("attendance_records") else dict(_EMPTY_CHANGES),
+        "leave_requests": get_table_changes(LeaveRequest, serialize_leave_request, since_dt, has_updated_at=True) if allowed("leave_requests") else dict(_EMPTY_CHANGES),
+        "salary_records": get_table_changes(SalaryRecord, serialize_salary_record, since_dt, has_updated_at=True) if allowed("salary_records") else dict(_EMPTY_CHANGES),
+        "salary_payments": get_table_changes(SalaryPayment, serialize_salary_payment, since_dt, has_updated_at=False, created_field="paid_at") if allowed("salary_payments") else dict(_EMPTY_CHANGES),
     }
 
     current_timestamp = float(int(datetime.now(timezone.utc).timestamp() * 1000))

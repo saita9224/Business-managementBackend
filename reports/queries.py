@@ -2,7 +2,7 @@
 
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from typing import List
+from typing import List, Optional
 
 import strawberry
 from strawberry.types import Info
@@ -31,6 +31,8 @@ from .types import (
     AttendanceEmployeeReportType,
     CreditExposureSummaryType,
     CreditExposureItemType,
+    CashPositionSummaryType,
+    CashCategoryBreakdownType,
 )
 
 ZERO = Decimal("0.00")
@@ -115,7 +117,7 @@ class ReportQuery:
             payment_rows = (
                 Payment.objects
                 .filter(
-                    receipt__status__in=paid_statuses,
+                    receipt__status__in=[Receipt.PAID, Receipt.CREDIT, Receipt.OPEN],
                     created_at__gte=start_dt,
                     created_at__lt=end_dt,
                 )
@@ -261,8 +263,8 @@ class ReportQuery:
             total_expenses = _dec(total_agg["total_expenses"])
 
             paid_agg = ExpensePayment.objects.filter(
-                expense__created_at__gte=start_dt,
-                expense__created_at__lt=end_dt,
+                paid_at__gte=start_dt,
+                paid_at__lt=end_dt,
             ).aggregate(
                 total_paid=Coalesce(
                     Sum("amount"), ZERO,
@@ -641,6 +643,150 @@ class ReportQuery:
                 overdue_count=overdue_count,
                 overdue_amount=overdue_amount,
                 accounts=items,
+            )
+
+        return await sync_to_async(fetch)()
+
+    # ======================================================
+    # CASH POSITION REPORT
+    # ======================================================
+
+    @strawberry.field
+    @permission_required("reports.view_cash")
+    async def cash_position_report(
+        self,
+        info: Info,
+        start_date: date,
+        end_date: date,
+        pos_session_id: Optional[strawberry.ID] = None,
+    ) -> CashPositionSummaryType:
+
+        def fetch():
+            from POS.models import POSSession, Receipt, Payment, CashMovement
+            from hr.models import SalaryPayment
+
+            start_dt, end_dt = _datetime_range(start_date, end_date)
+            session = None
+            if pos_session_id is not None:
+                try:
+                    session = POSSession.objects.filter(pk=int(pos_session_id)).first()
+                except (TypeError, ValueError):
+                    session = POSSession.objects.filter(client_id=str(pos_session_id)).first()
+            session_id_int = session.id if session else None
+            use_session_filter = pos_session_id is not None
+
+            session_qs = POSSession.objects.all()
+            if use_session_filter:
+                session_qs = (
+                    session_qs.filter(pk=session_id_int)
+                    if session_id_int is not None
+                    else session_qs.none()
+                )
+            else:
+                session_qs = session_qs.filter(opened_at__gte=start_dt, opened_at__lt=end_dt)
+
+            opening_cash = _dec(
+                session_qs.aggregate(
+                    total=Coalesce(Sum("opening_cash"), ZERO, output_field=DecimalField())
+                )["total"]
+            )
+            closed_sessions = session_qs.filter(closing_cash__isnull=False)
+            closing_cash = (
+                _dec(
+                    closed_sessions.aggregate(
+                        total=Coalesce(Sum("closing_cash"), ZERO, output_field=DecimalField())
+                    )["total"]
+                )
+                if closed_sessions.exists()
+                else None
+            )
+
+            payment_qs = Payment.objects.filter(
+                method="CASH",
+                receipt__status__in=[Receipt.PAID, Receipt.CREDIT, Receipt.OPEN, Receipt.REFUNDED],
+            )
+            if use_session_filter:
+                payment_qs = (
+                    payment_qs.filter(receipt__session_id=session_id_int)
+                    if session_id_int is not None
+                    else Payment.objects.none()
+                )
+            else:
+                payment_qs = payment_qs.filter(created_at__gte=start_dt, created_at__lt=end_dt)
+
+            cash_sales = _dec(
+                payment_qs.aggregate(
+                    total=Coalesce(Sum("amount"), ZERO, output_field=DecimalField())
+                )["total"]
+            )
+
+            cm_qs = CashMovement.objects.filter(method=CashMovement.CASH)
+            if use_session_filter:
+                cm_qs = (
+                    cm_qs.filter(pos_session_id=session_id_int)
+                    if session_id_int is not None
+                    else CashMovement.objects.none()
+                )
+            else:
+                cm_qs = cm_qs.filter(occurred_at__gte=start_dt, occurred_at__lt=end_dt)
+
+            cash_in_movements = _dec(
+                cm_qs.filter(direction=CashMovement.IN).aggregate(
+                    total=Coalesce(Sum("amount"), ZERO, output_field=DecimalField())
+                )["total"]
+            )
+            cash_out_movements = _dec(
+                cm_qs.filter(direction=CashMovement.OUT).aggregate(
+                    total=Coalesce(Sum("amount"), ZERO, output_field=DecimalField())
+                )["total"]
+            )
+
+            salary_cash_out = ZERO
+            if not use_session_filter:
+                salary_cash_out = _dec(
+                    SalaryPayment.objects.filter(
+                        payment_method=SalaryPayment.CASH,
+                        paid_at__gte=start_dt,
+                        paid_at__lt=end_dt,
+                        cash_movements__isnull=True,
+                    ).aggregate(
+                        total=Coalesce(Sum("amount"), ZERO, output_field=DecimalField())
+                    )["total"]
+                )
+
+            expected_cash = _dec(
+                opening_cash + cash_sales + cash_in_movements - cash_out_movements - salary_cash_out
+            )
+            variance = _dec(closing_cash - expected_cash) if closing_cash is not None else None
+
+            out_rows = (
+                cm_qs.filter(direction=CashMovement.OUT)
+                .values("category")
+                .annotate(
+                    total=Coalesce(Sum("amount"), ZERO, output_field=DecimalField()),
+                    count=Count("id"),
+                )
+                .order_by("-total")
+            )
+            out_by_category = [
+                CashCategoryBreakdownType(
+                    category=row["category"],
+                    total=_dec(row["total"]),
+                    count=row["count"],
+                )
+                for row in out_rows
+            ]
+
+            return CashPositionSummaryType(
+                opening_cash=opening_cash,
+                cash_sales=cash_sales,
+                cash_in_movements=cash_in_movements,
+                cash_out_movements=cash_out_movements,
+                salary_cash_out=salary_cash_out,
+                expected_cash=expected_cash,
+                closing_cash=closing_cash,
+                variance=variance,
+                out_by_category=out_by_category,
             )
 
         return await sync_to_async(fetch)()

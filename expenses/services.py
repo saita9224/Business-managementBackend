@@ -111,6 +111,9 @@ def create_expense_item(
     auto_deduct_on_sale: bool = False,
     product_client_id: str | None = None,
     initial_payment: Decimal | float | str | None = None,
+    initial_payment_method: str | None = None,
+    initial_payment_reference: str | None = None,
+    initial_payment_pos_session=None,
     performed_by=None,
     packaging: str | None = None,
 ) -> dict:
@@ -191,7 +194,14 @@ def create_expense_item(
     expense.save()
 
     if initial_payment is not None and to_decimal(initial_payment, "amount_paid") > 0:
-        record_payment(expense_id=expense.id, amount=initial_payment)
+        record_payment(
+            expense_id=expense.id,
+            amount=initial_payment,
+            paid_by=performed_by,
+            method=initial_payment_method,
+            reference=initial_payment_reference,
+            pos_session=initial_payment_pos_session,
+        )
 
     # 👇 Check if item_name matches an existing inventory product
     matched_product = match_product_by_name(cleaned_item)
@@ -228,11 +238,45 @@ def create_expense_item(
 def record_payment(
     expense_id: int,
     amount: Decimal | float | str,
+    *,
+    client_id: str | None = None,
+    paid_by=None,
+    method: str | None = None,
+    reference: str | None = None,
+    pos_session=None,
 ) -> dict:
+    if client_id:
+        existing = (
+            ExpensePayment.objects
+            .select_related("expense")
+            .filter(client_id=client_id)
+            .first()
+        )
+        if existing:
+            expense = existing.expense
+            paid_total = (
+                expense.payments.aggregate(total=Sum("amount")).get("total")
+                or Decimal("0.00")
+            )
+            balance = expense.total_price - Decimal(str(paid_total))
+            return {
+                "expense": expense,
+                "payment": existing,
+                "created": False,
+                "amount_paid": Decimal(str(paid_total)),
+                "balance": balance,
+                "is_fully_paid": balance <= Decimal("0.00"),
+            }
+
     amount = to_decimal(amount, "amount")
 
     if amount <= 0:
         raise ValidationError("Payment amount must be greater than zero.")
+
+    normalized_method = method.strip().upper() if isinstance(method, str) and method.strip() else None
+    valid_methods = {choice[0] for choice in ExpensePayment.PAYMENT_METHODS}
+    if normalized_method and normalized_method not in valid_methods:
+        raise ValidationError(f"Invalid payment method: {normalized_method}")
 
     try:
         expense = (
@@ -243,13 +287,46 @@ def record_payment(
     except ExpenseItem.DoesNotExist:
         raise ValidationError("Expense not found.")
 
-    payment = ExpensePayment(expense=expense, amount=amount)
+    payment = ExpensePayment(
+        expense=expense,
+        amount=amount,
+        client_id=client_id,
+        paid_by=paid_by,
+        method=normalized_method,
+        reference=(reference or "").strip() or None,
+        pos_session=pos_session,
+    )
     payment.full_clean()
     payment.save()
+
+    if normalized_method == ExpensePayment.CASH:
+        from POS.models import CashMovement
+        CashMovement.objects.create(
+            pos_session=pos_session,
+            recorded_by=paid_by,
+            direction=CashMovement.OUT,
+            category=CashMovement.SUPPLIER_PAYMENT,
+            amount=amount,
+            method=CashMovement.CASH,
+            reference=payment.reference,
+            notes=f"Supplier/expense payment: {expense.item_name}",
+            occurred_at=payment.paid_at,
+            expense_payment=payment,
+        )
+
+    paid_total = (
+        expense.payments.aggregate(total=Sum("amount")).get("total")
+        or Decimal("0.00")
+    )
+    balance = expense.total_price - Decimal(str(paid_total))
 
     return {
         "expense": expense,
         "payment": payment,
+        "created": True,
+        "amount_paid": Decimal(str(paid_total)),
+        "balance": balance,
+        "is_fully_paid": balance <= Decimal("0.00"),
     }
 
 

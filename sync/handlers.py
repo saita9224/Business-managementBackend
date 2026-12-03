@@ -1,18 +1,24 @@
 # sync/handlers.py
 
 from typing import Dict, Any, Tuple
-from datetime import date
+from datetime import date, datetime, timezone
 from django.core.exceptions import ValidationError
 
 from employees.models import Employee
-from POS.models import Receipt, POSSession, MenuItem, OrderItem, Payment, Order
+from POS.models import Receipt, POSSession, MenuItem, OrderItem, Payment, Order, CreditAccount, CashMovement
 from POS.services import (
+    open_pos_session as svc_open_pos_session,
+    close_pos_session as svc_close_pos_session,
     create_receipt as svc_create_receipt,
     create_order as svc_create_order,
     add_order_item as svc_add_order_item,
     add_menu_order_item as svc_add_menu_order_item,
     submit_order as svc_submit_order,
+    recall_order as svc_recall_order,
     accept_payment as svc_accept_payment,
+    create_credit_account as svc_create_credit_account,
+    settle_credit as svc_settle_credit,
+    record_cash_movement as svc_record_cash_movement,
 )
 from expenses.services import (
     create_expense_item as svc_create_expense_item,
@@ -23,8 +29,8 @@ from inventory.services import (
     add_stock as svc_add_stock,
     remove_stock as svc_remove_stock,
 )
-from hr.services import self_check_in, self_check_out, request_leave
-from hr.models import AttendanceRecord, LeaveRequest
+from hr.services import self_check_in, self_check_out, request_leave, add_salary_payment as svc_add_salary_payment
+from hr.models import AttendanceRecord, LeaveRequest, SalaryRecord, SalaryPayment
 
 
 def _resolve(model, value):
@@ -42,13 +48,12 @@ def _resolve(model, value):
 def handle_create_receipt(
     user: Employee, payload: Dict[str, Any], client_id: str
 ) -> Tuple[bool, Dict[str, Any]]:
-    session_id = payload.get("session_id")
+    session_id = payload.get("session_id") or payload.get("sessionId")
     if not session_id:
         raise ValidationError("session_id is required in payload")
 
-    try:
-        session = POSSession.objects.get(pk=int(session_id), is_active=True)
-    except POSSession.DoesNotExist:
+    session = _resolve(POSSession, session_id)
+    if not session or not session.is_active:
         raise ValidationError(f"Active session with ID {session_id} not found")
 
     receipt, created = svc_create_receipt(
@@ -200,6 +205,9 @@ def handle_submit_order(
     except Receipt.DoesNotExist:
         raise ValidationError(f"Receipt with ID {receipt_id} not found")
 
+    if receipt.status != Receipt.DRAFT:
+        return False, {"receipt_id": receipt.id, "status": receipt.status}
+
     updated_receipt = svc_submit_order(
         receipt=receipt,
         performed_by=user,
@@ -267,6 +275,18 @@ def handle_create_expense(
         if not (is_admin or can_pay):
             raise ValidationError("Permission denied: expenses.pay")
 
+    initial_session_ref = (
+        payload.get("initial_payment_pos_session_id")
+        or payload.get("initialPaymentPosSessionId")
+        or payload.get("pos_session_id")
+        or payload.get("posSessionId")
+    )
+    initial_pos_session = None
+    if initial_session_ref:
+        initial_pos_session = _resolve(POSSession, initial_session_ref)
+        if not initial_pos_session:
+            raise ValidationError(f"POS session {initial_session_ref} not found")
+
     result = svc_create_expense_item(
         supplier_id=payload.get("supplier_id"),
         supplier_name=payload.get("supplier_name"),
@@ -283,6 +303,9 @@ def handle_create_expense(
         auto_deduct_on_sale=payload.get("auto_deduct_on_sale", False),
         product_client_id=payload.get("product_client_id"),
         initial_payment=payload.get("amount_paid"),
+        initial_payment_method=payload.get("initial_payment_method") or payload.get("payment_method"),
+        initial_payment_reference=payload.get("initial_payment_reference") or payload.get("payment_reference"),
+        initial_payment_pos_session=initial_pos_session,
         performed_by=user,
         packaging=payload.get("packaging"),
     )
@@ -310,11 +333,29 @@ def handle_pay_balance(
     expense = _resolve(ExpenseItem, expense_id)
     if not expense:
         raise ValidationError(f"Expense {expense_id} not found")
-    result = svc_record_payment(expense_id=expense.id, amount=amount)
-    return True, {
-        "expense_id": expense_id,
-        "amount_paid": str(result.get("amount_paid", amount)),
-        "balance": str(result.get("balance", "0")),
+
+    session_ref = payload.get("pos_session_id") or payload.get("posSessionId")
+    pos_session = _resolve(POSSession, session_ref) if session_ref else None
+    if session_ref and not pos_session:
+        raise ValidationError(f"POS session {session_ref} not found")
+
+    result = svc_record_payment(
+        expense_id=expense.id,
+        amount=amount,
+        client_id=client_id,
+        paid_by=user,
+        method=payload.get("method"),
+        reference=payload.get("reference"),
+        pos_session=pos_session,
+    )
+    payment = result["payment"]
+    return result["created"], {
+        "payment_id": payment.id,
+        "expense_id": expense.id,
+        "amount": str(payment.amount),
+        "amount_paid": str(result["amount_paid"]),
+        "balance": str(result["balance"]),
+        "is_fully_paid": result["is_fully_paid"],
     }
 
 
@@ -503,9 +544,16 @@ def handle_refund_receipt(user, payload, client_id):
         raise ValidationError("Receipt not found")
     if receipt.status == Receipt.REFUNDED:
         return False, {"receipt_id": receipt.id, "status": receipt.status}
+    session_ref = payload.get("pos_session_id") or payload.get("posSessionId")
+    pos_session = _resolve(POSSession, session_ref) if session_ref else None
     updated = svc_refund(
-        receipt_id=receipt.id, reason=payload.get("reason") or "",
-        refunded_by=user, restock_inventory=bool(payload.get("restock_inventory", False)),
+        receipt_id=receipt.id,
+        reason=payload.get("reason") or "",
+        refunded_by=user,
+        restock_inventory=bool(payload.get("restock_inventory", False)),
+        refund_method=payload.get("refund_method") or payload.get("refundMethod"),
+        pos_session=pos_session,
+        cash_out_client_id=payload.get("cash_out_client_id"),
     )
     return True, {"receipt_id": updated.id, "status": updated.status}
 
@@ -535,3 +583,217 @@ def handle_request_leave(user, payload, client_id):
         client_id=client_id,
     )
     return True, {"leave_request_id": leave.id, "status": leave.status}
+
+
+def handle_open_pos_session(
+    user: Employee, payload: Dict[str, Any], client_id: str
+) -> Tuple[bool, Dict[str, Any]]:
+    opening_cash = payload.get("opening_cash", payload.get("openingCash", 0))
+    session, created = svc_open_pos_session(
+        employee=user,
+        opening_cash=opening_cash,
+        client_id=client_id,
+        return_created=True,
+    )
+    return created, {
+        "session_id": session.id,
+        "opening_cash": str(session.opening_cash),
+        "is_active": session.is_active,
+    }
+
+
+def handle_close_pos_session(
+    user: Employee, payload: Dict[str, Any], client_id: str
+) -> Tuple[bool, Dict[str, Any]]:
+    session_ref = payload.get("session_id") or payload.get("sessionId")
+    if not session_ref:
+        raise ValidationError("session_id is required in payload")
+    closing_cash = payload.get("closing_cash", payload.get("closingCash"))
+    if closing_cash is None:
+        raise ValidationError("closing_cash is required in payload")
+
+    session = _resolve(POSSession, session_ref)
+    if not session:
+        raise ValidationError(f"POS session {session_ref} not found")
+
+    updated, created = svc_close_pos_session(
+        session=session,
+        closing_cash=closing_cash,
+        return_created=True,
+    )
+    return created, {
+        "session_id": updated.id,
+        "closing_cash": str(updated.closing_cash),
+        "is_active": updated.is_active,
+    }
+
+
+def handle_create_credit(
+    user: Employee, payload: Dict[str, Any], client_id: str
+) -> Tuple[bool, Dict[str, Any]]:
+    receipt_ref = payload.get("receipt_id") or payload.get("receiptId")
+    customer_name = payload.get("customer_name") or payload.get("customerName")
+    due_date_raw = payload.get("due_date") or payload.get("dueDate")
+    if not receipt_ref or not customer_name or not due_date_raw:
+        raise ValidationError("receipt_id, customer_name, and due_date are required in payload")
+
+    receipt = _resolve(Receipt, receipt_ref)
+    if not receipt:
+        raise ValidationError(f"Receipt {receipt_ref} not found")
+
+    due_date = date.fromisoformat(due_date_raw) if isinstance(due_date_raw, str) else due_date_raw
+    credit, created = svc_create_credit_account(
+        receipt=receipt,
+        customer_name=customer_name,
+        customer_phone=payload.get("customer_phone") or payload.get("customerPhone"),
+        due_date=due_date,
+        approved_by=user,
+        client_id=client_id,
+        return_created=True,
+    )
+    return created, {
+        "credit_id": credit.id,
+        "receipt_id": credit.receipt_id,
+        "credit_amount": str(credit.credit_amount),
+        "is_settled": credit.is_settled,
+    }
+
+
+def handle_settle_credit(
+    user: Employee, payload: Dict[str, Any], client_id: str
+) -> Tuple[bool, Dict[str, Any]]:
+    credit_ref = payload.get("credit_id") or payload.get("creditId")
+    amount = payload.get("amount")
+    method = payload.get("method")
+    if not credit_ref or amount is None or not method:
+        raise ValidationError("credit_id, amount, and method are required in payload")
+
+    credit = _resolve(CreditAccount, credit_ref)
+    if not credit:
+        raise ValidationError(f"Credit account {credit_ref} not found")
+
+    payment, created = svc_settle_credit(
+        credit_id=credit.id,
+        amount=amount,
+        method=method,
+        settled_by=user,
+        client_id=client_id,
+        return_created=True,
+    )
+    credit.refresh_from_db(fields=["is_settled"])
+    return created, {
+        "payment_id": payment.id,
+        "credit_id": credit.id,
+        "receipt_id": payment.receipt_id,
+        "amount": str(payment.amount),
+        "is_settled": credit.is_settled,
+    }
+
+
+def handle_recall_order(
+    user: Employee, payload: Dict[str, Any], client_id: str
+) -> Tuple[bool, Dict[str, Any]]:
+    receipt_ref = payload.get("receipt_id") or payload.get("receiptId")
+    if not receipt_ref:
+        raise ValidationError("receipt_id is required in payload")
+
+    receipt = _resolve(Receipt, receipt_ref)
+    if not receipt:
+        raise ValidationError(f"Receipt {receipt_ref} not found")
+
+    if receipt.status == Receipt.DRAFT:
+        return False, {"receipt_id": receipt.id, "status": receipt.status}
+
+    updated = svc_recall_order(receipt=receipt, recalled_by=user)
+    return True, {"receipt_id": updated.id, "status": updated.status}
+
+
+def handle_record_salary_payment(
+    user: Employee, payload: Dict[str, Any], client_id: str
+) -> Tuple[bool, Dict[str, Any]]:
+    record_ref = payload.get("salary_record_id") or payload.get("salaryRecordId")
+    amount = payload.get("amount")
+    method = (
+        payload.get("payment_method")
+        or payload.get("paymentMethod")
+        or payload.get("method")
+    )
+    if not record_ref or amount is None or not method:
+        raise ValidationError(
+            "salary_record_id, amount, and payment_method are required in payload"
+        )
+
+    existing = SalaryPayment.objects.filter(client_id=client_id).first()
+    if existing:
+        return False, {
+            "salary_payment_id": existing.id,
+            "salary_record_id": existing.salary_record_id,
+            "amount": str(existing.amount),
+        }
+
+    record = _resolve(SalaryRecord, record_ref)
+    if not record:
+        raise ValidationError(f"Salary record {record_ref} not found")
+
+    payment = svc_add_salary_payment(
+        salary_record=record,
+        amount=amount,
+        payment_method=method,
+        paid_by=user,
+        reference=payload.get("reference"),
+        notes=payload.get("notes"),
+        client_id=client_id,
+    )
+    record.refresh_from_db(fields=["status", "total_paid", "balance"])
+    return True, {
+        "salary_payment_id": payment.id,
+        "salary_record_id": record.id,
+        "amount": str(payment.amount),
+        "payment_method": payment.payment_method,
+        "salary_status": record.status,
+        "total_paid": str(record.total_paid),
+        "balance": str(record.balance),
+    }
+
+
+def handle_record_cash_movement(
+    user: Employee, payload: Dict[str, Any], client_id: str
+) -> Tuple[bool, Dict[str, Any]]:
+    direction = payload.get("direction")
+    category = payload.get("category")
+    amount = payload.get("amount")
+    if not direction or not category or amount is None:
+        raise ValidationError("direction, category, and amount are required in payload")
+
+    session_ref = payload.get("pos_session_id") or payload.get("posSessionId")
+    pos_session = _resolve(POSSession, session_ref) if session_ref else None
+    if session_ref and not pos_session:
+        raise ValidationError(f"POS session {session_ref} not found")
+
+    occurred_raw = payload.get("occurred_at") or payload.get("occurredAt")
+    occurred_at = None
+    if isinstance(occurred_raw, str) and occurred_raw:
+        occurred_at = datetime.fromisoformat(occurred_raw.replace("Z", "+00:00"))
+    elif isinstance(occurred_raw, (int, float)) and occurred_raw:
+        ts_seconds = occurred_raw / 1000.0 if occurred_raw > 1e11 else occurred_raw
+        occurred_at = datetime.fromtimestamp(ts_seconds, tz=timezone.utc)
+
+    movement, created = svc_record_cash_movement(
+        recorded_by=user,
+        direction=direction,
+        category=category,
+        amount=amount,
+        method=payload.get("method") or CashMovement.CASH,
+        pos_session=pos_session,
+        reference=payload.get("reference"),
+        notes=payload.get("notes") or "",
+        client_id=client_id,
+        occurred_at=occurred_at,
+    )
+    return created, {
+        "cash_movement_id": movement.id,
+        "direction": movement.direction,
+        "category": movement.category,
+        "amount": str(movement.amount),
+        "method": movement.method,
+    }

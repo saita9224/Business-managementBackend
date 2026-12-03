@@ -20,6 +20,13 @@ from .handlers import (
     handle_self_check_in,
     handle_self_check_out,
     handle_request_leave,
+    handle_open_pos_session,
+    handle_close_pos_session,
+    handle_create_credit,
+    handle_settle_credit,
+    handle_recall_order,
+    handle_record_cash_movement,
+    handle_record_salary_payment,
 )
 
 SYNC_MUTATION_REGISTRY = {
@@ -71,4 +78,11 @@ SYNC_MUTATION_REGISTRY = {
     SyncMutationTypeEnum.SELF_CHECK_IN: {"permission": "hr.self_checkin", "handler": handle_self_check_in},
     SyncMutationTypeEnum.SELF_CHECK_OUT: {"permission": "hr.self_checkin", "handler": handle_self_check_out},
     SyncMutationTypeEnum.REQUEST_LEAVE: {"permission": "hr.request_leave", "handler": handle_request_leave},
+    SyncMutationTypeEnum.OPEN_POS_SESSION: {"permission": "pos.open_session", "handler": handle_open_pos_session},
+    SyncMutationTypeEnum.CLOSE_POS_SESSION: {"permission": "pos.close_session", "handler": handle_close_pos_session},
+    SyncMutationTypeEnum.CREATE_CREDIT: {"permission": "pos.create_credit", "handler": handle_create_credit},
+    SyncMutationTypeEnum.SETTLE_CREDIT: {"permission": "pos.settle_credit", "handler": handle_settle_credit},
+    SyncMutationTypeEnum.RECALL_ORDER: {"permission": "pos.recall_order", "handler": handle_recall_order},
+    SyncMutationTypeEnum.RECORD_CASH_MOVEMENT: {"permission": "pos.cash_movement", "handler": handle_record_cash_movement},
+    SyncMutationTypeEnum.RECORD_SALARY_PAYMENT: {"permission": "hr.manage_salary", "handler": handle_record_salary_payment},
 }

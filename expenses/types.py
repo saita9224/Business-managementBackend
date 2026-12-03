@@ -32,6 +32,15 @@ class ExpensePaymentType:
     expense_id: int
     amount: Decimal
     paid_at: datetime
+    method: Optional[str] = None
+    reference: Optional[str] = None
+    paid_by_id: Optional[int] = None
+    pos_session_id: Optional[int] = None
+
+    @strawberry.field
+    def client_id(self) -> Optional[str]:
+        value = getattr(self, "client_id", None)
+        return str(value) if value else None
 
     @strawberry.field
     def item_name(self) -> str:
@@ -64,6 +73,11 @@ class ExpenseItemType:
 
     payment_group_id: str
     created_at: datetime
+
+    @strawberry.field
+    def client_id(self) -> Optional[str]:
+        value = getattr(self, "client_id", None)
+        return str(value) if value else None
 
     # --------------------------------------------------------
     # Supplier
@@ -174,6 +188,9 @@ class ExpenseInput:
     category_id: Optional[str] = None
     auto_deduct_on_sale: bool = False
     amount_paid: Optional[Decimal] = None
+    initial_payment_method: Optional[str] = None
+    initial_payment_reference: Optional[str] = None
+    initial_payment_pos_session_id: Optional[int] = None
     product_client_id: Optional[str] = None
     packaging: Optional[str] = None
 
@@ -182,3 +199,7 @@ class ExpenseInput:
 class PayBalanceInput:
     expense_id: int
     amount: Decimal
+    client_id: Optional[str] = None
+    method: Optional[str] = None
+    reference: Optional[str] = None
+    pos_session_id: Optional[int] = None

@@ -96,6 +96,8 @@ class AttendanceRecordType:
     status:      str
     source:      str
     notes:       Optional[str]
+    checkin_client_id:  Optional[str]
+    checkout_client_id: Optional[str]
     created_at:  datetime
     updated_at:  datetime
 
@@ -136,6 +138,7 @@ class LeaveRequestType:
     end_date:     date
     reason:       Optional[str]
     status:       str
+    client_id:    Optional[str]
     reviewed_at:  Optional[datetime]
     review_notes: Optional[str]
     created_at:   datetime
@@ -175,6 +178,11 @@ class SalaryPaymentType:
 
     _paid_by_id:       Private[Optional[int]]
     _salary_record_id: Private[int]
+
+    @strawberry.field
+    def client_id(self) -> Optional[str]:
+        value = getattr(self, "client_id", None)
+        return str(value) if value else None
 
     @strawberry.field
     async def paid_by(self, info: Info) -> Optional[HREmployeeRef]:
@@ -285,6 +293,8 @@ def wrap_attendance(record) -> AttendanceRecordType:
         status=record.status,
         source=record.source,
         notes=record.notes,
+        checkin_client_id=record.checkin_client_id,
+        checkout_client_id=record.checkout_client_id,
         created_at=record.created_at,
         updated_at=record.updated_at,
         _employee_id=record.employee_id,
@@ -300,6 +310,7 @@ def wrap_leave_request(leave) -> LeaveRequestType:
         end_date=leave.end_date,
         reason=leave.reason,
         status=leave.status,
+        client_id=leave.client_id,
         reviewed_at=leave.reviewed_at,
         review_notes=leave.review_notes,
         created_at=leave.created_at,
@@ -331,7 +342,7 @@ def wrap_salary_record(record) -> SalaryRecordType:
 
 
 def wrap_salary_payment(payment) -> SalaryPaymentType:
-    return SalaryPaymentType(
+    wrapped = SalaryPaymentType(
         id=payment.id,
         amount=payment.amount,
         payment_method=payment.payment_method,
@@ -341,3 +352,5 @@ def wrap_salary_payment(payment) -> SalaryPaymentType:
         _paid_by_id=payment.paid_by_id,
         _salary_record_id=payment.salary_record_id,
     )
+    wrapped.client_id = str(payment.client_id) if payment.client_id else None
+    return wrapped

@@ -163,3 +163,27 @@ class CreditExposureSummaryType:
     overdue_count:  int
     overdue_amount: Decimal
     accounts:       List[CreditExposureItemType]
+
+
+# ======================================================
+# CASH POSITION REPORT
+# ======================================================
+
+@strawberry.type
+class CashCategoryBreakdownType:
+    category: str
+    total:    Decimal
+    count:    int
+
+
+@strawberry.type
+class CashPositionSummaryType:
+    opening_cash:        Decimal
+    cash_sales:          Decimal
+    cash_in_movements:   Decimal
+    cash_out_movements:  Decimal
+    salary_cash_out:     Decimal
+    expected_cash:       Decimal
+    closing_cash:        Optional[Decimal]
+    variance:            Optional[Decimal]
+    out_by_category:     List[CashCategoryBreakdownType]

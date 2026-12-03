@@ -11,7 +11,7 @@ from asgiref.sync import sync_to_async
 from employees.decorators import permission_required
 from inventory.models import Product
 
-from .models import Receipt, Order, POSSession, CreditAccount, MenuItem
+from .models import Receipt, Order, POSSession, CreditAccount, MenuItem, CashMovement
 from .services import (
     open_pos_session,
     close_pos_session,
@@ -31,6 +31,7 @@ from .services import (
     update_menu_item        as svc_update_menu_item,
     delete_menu_item        as svc_delete_menu_item,
     set_menu_item_ingredients as svc_set_menu_item_ingredients,
+    record_cash_movement    as svc_record_cash_movement,
 )
 from .types import (
     POSSessionType,
@@ -42,6 +43,7 @@ from .types import (
     MenuCategoryType,
     MenuItemType,
     MenuItemIngredientType,
+    CashMovementType,
 )
 
 
@@ -65,6 +67,7 @@ def _fetch_receipt(pk: int) -> Receipt:
 @strawberry.input
 class OpenSessionInput:
     opening_cash: float = 0.0
+    client_id: Optional[str] = None
 
 
 @strawberry.input
@@ -113,6 +116,7 @@ class CreateCreditInput:
     customer_name:  str
     customer_phone: Optional[str] = None
     due_date:       date
+    client_id:      Optional[str] = None
 
 
 @strawberry.input
@@ -120,6 +124,7 @@ class SettleCreditInput:
     credit_id: strawberry.ID
     amount:    float
     method:    str
+    client_id: Optional[str] = None
 
 
 @strawberry.input
@@ -127,6 +132,19 @@ class RefundReceiptInput:
     receipt_id: strawberry.ID
     reason:     str
     restock_inventory: bool = False
+    refund_method: Optional[str] = None
+
+
+@strawberry.input
+class CashMovementInput:
+    direction:      str
+    category:       str
+    amount:         float
+    method:         str = "CASH"
+    pos_session_id: Optional[strawberry.ID] = None
+    reference:      Optional[str] = None
+    notes:          str = ""
+    client_id:      Optional[str] = None
 
 
 @strawberry.input
@@ -186,6 +204,7 @@ class POSMutation:
             return await sync_to_async(open_pos_session)(
                 employee=user,
                 opening_cash=input.opening_cash,
+                client_id=input.client_id,
             )
         except Exception as e:
             raise GraphQLError(str(e))
@@ -402,6 +421,7 @@ class POSMutation:
                 customer_phone=input.customer_phone,
                 due_date=input.due_date,
                 approved_by=user,
+                client_id=input.client_id,
             )
         except Receipt.DoesNotExist:
             raise GraphQLError("Receipt not found.")
@@ -422,6 +442,7 @@ class POSMutation:
                 amount=input.amount,
                 method=input.method,
                 settled_by=user,
+                client_id=input.client_id,
             )
         except Exception as e:
             raise GraphQLError(str(e))
@@ -440,6 +461,7 @@ class POSMutation:
                 reason=input.reason,
                 refunded_by=user,
                 restock_inventory=input.restock_inventory,
+                refund_method=input.refund_method,
             )
             return await sync_to_async(_fetch_receipt)(result.id)
         except Exception as e:
@@ -535,5 +557,39 @@ class POSMutation:
             ]
         except MenuItem.DoesNotExist:
             raise GraphQLError("Menu item not found.")
+        except Exception as e:
+            raise GraphQLError(str(e))
+
+    # ── CASH MOVEMENTS ───────────────────────────────────
+
+    @strawberry.mutation
+    @permission_required("pos.cash_movement")
+    async def record_cash_movement(
+        self, info: Info, input: CashMovementInput
+    ) -> CashMovementType:
+        user = info.context.user
+        try:
+            def run():
+                pos_session = None
+                if input.pos_session_id is not None:
+                    pos_session = POSSession.objects.filter(pk=int(input.pos_session_id)).first()
+                    if not pos_session:
+                        raise GraphQLError(f"POS session {input.pos_session_id} not found.")
+                movement, _ = svc_record_cash_movement(
+                    recorded_by=user,
+                    direction=input.direction,
+                    category=input.category,
+                    amount=input.amount,
+                    method=input.method,
+                    pos_session=pos_session,
+                    reference=input.reference,
+                    notes=input.notes,
+                    client_id=input.client_id,
+                )
+                return movement
+
+            return await sync_to_async(run)()
+        except GraphQLError:
+            raise
         except Exception as e:
             raise GraphQLError(str(e))

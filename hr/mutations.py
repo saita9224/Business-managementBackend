@@ -124,6 +124,7 @@ class AddSalaryPaymentInput:
     payment_method:   str
     reference:        Optional[str] = None
     notes:            Optional[str] = None
+    client_id:        Optional[str] = None
 
 
 @strawberry.input
@@ -461,6 +462,7 @@ class HRMutation:
                 paid_by=manager,
                 reference=input.reference,
                 notes=input.notes,
+                client_id=input.client_id,
             )
 
         try:

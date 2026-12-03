@@ -12,6 +12,7 @@ PERMISSIONS = {
     "reports.view_payroll",
     "reports.view_attendance",
     "reports.view_credits",
+    "reports.view_cash",
 }
 
 PERMISSION_META = {
@@ -21,4 +22,5 @@ PERMISSION_META = {
     "reports.view_payroll":    ("Payroll Reports",    "Can view salary summaries and payment status"),
     "reports.view_attendance": ("Attendance Reports", "Can view employee attendance summaries"),
     "reports.view_credits":    ("Credit Reports",     "Can view credit exposure and overdue accounts"),
+    "reports.view_cash":       ("Cash Reports",       "Can view cash drawer position and cash-out reports"),
 }

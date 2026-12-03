@@ -244,6 +244,7 @@ class LeaveRequest(models.Model):
     reviewed_at   = models.DateTimeField(null=True, blank=True)
     review_notes  = models.TextField(blank=True, null=True)
     created_at    = models.DateTimeField(default=timezone.now)
+    updated_at    = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["-created_at"]
@@ -342,6 +343,7 @@ class SalaryRecord(models.Model):
     )
     approved_at = models.DateTimeField(null=True, blank=True)
     created_at  = models.DateTimeField(default=timezone.now)
+    updated_at  = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering        = ["-period_year", "-period_month", "employee__name"]
@@ -385,6 +387,7 @@ class SalaryPayment(models.Model):
         on_delete=models.CASCADE,
         related_name="payments",
     )
+    client_id      = models.UUIDField(null=True, blank=True, unique=True, db_index=True)
     amount         = models.DecimalField(max_digits=12, decimal_places=2)
     payment_method = models.CharField(max_length=15, choices=PAYMENT_METHODS)
     reference      = models.CharField(

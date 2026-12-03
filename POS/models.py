@@ -34,7 +34,8 @@ class PriceListItem(models.Model):
 
 
 class POSSession(models.Model):
-    employee = models.ForeignKey(
+    client_id    = models.UUIDField(null=True, blank=True, unique=True, db_index=True)
+    employee     = models.ForeignKey(
         Employee,
         on_delete=models.PROTECT,
         related_name="pos_sessions"
@@ -220,6 +221,7 @@ class Payment(models.Model):
 
 
 class CreditAccount(models.Model):
+    client_id = models.UUIDField(null=True, blank=True, unique=True, db_index=True)
     receipt = models.OneToOneField(
         Receipt,
         on_delete=models.CASCADE,
@@ -242,6 +244,8 @@ class CreditAccount(models.Model):
         related_name="settled_credits"
     )
     settled_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         indexes = [
@@ -397,3 +401,113 @@ class MenuItemIngredient(models.Model):
 
     def __str__(self):
         return f"{self.menu_item.name} -> {self.product.name} x {self.quantity}"
+
+
+class CashMovement(models.Model):
+    """
+    Explicit cash-in / cash-out ledger attached to POS (e.g. petty cash,
+    owner draws, safe drops, cash refunds, cash supplier/salary payments).
+    """
+
+    IN  = "IN"
+    OUT = "OUT"
+    DIRECTION_CHOICES = [
+        (IN,  "In"),
+        (OUT, "Out"),
+    ]
+
+    CASH_SALE        = "CASH_SALE"
+    CASH_REFUND      = "CASH_REFUND"
+    SUPPLIER_PAYMENT = "SUPPLIER_PAYMENT"
+    SALARY_PAYMENT   = "SALARY_PAYMENT"
+    PETTY_CASH       = "PETTY_CASH"
+    OWNER_DRAW       = "OWNER_DRAW"
+    SAFE_DROP        = "SAFE_DROP"
+    OTHER            = "OTHER"
+
+    CATEGORY_CHOICES = [
+        (CASH_SALE,        "Cash Sale"),
+        (CASH_REFUND,      "Cash Refund"),
+        (SUPPLIER_PAYMENT, "Supplier Payment"),
+        (SALARY_PAYMENT,   "Salary Payment"),
+        (PETTY_CASH,       "Petty Cash"),
+        (OWNER_DRAW,       "Owner Draw"),
+        (SAFE_DROP,        "Safe Drop"),
+        (OTHER,            "Other"),
+    ]
+
+    CASH          = "CASH"
+    MPESA         = "MPESA"
+    BANK_TRANSFER = "BANK_TRANSFER"
+    CARD          = "CARD"
+
+    METHOD_CHOICES = [
+        (CASH,          "Cash"),
+        (MPESA,         "M-Pesa"),
+        (BANK_TRANSFER, "Bank Transfer"),
+        (CARD,          "Card"),
+    ]
+
+    client_id = models.UUIDField(null=True, blank=True, unique=True, db_index=True)
+    pos_session = models.ForeignKey(
+        POSSession,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cash_movements",
+    )
+    recorded_by = models.ForeignKey(
+        Employee,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cash_movements",
+    )
+    direction   = models.CharField(max_length=10, choices=DIRECTION_CHOICES)
+    category    = models.CharField(max_length=30, choices=CATEGORY_CHOICES)
+    amount      = models.DecimalField(max_digits=12, decimal_places=2)
+    method      = models.CharField(max_length=20, choices=METHOD_CHOICES, default=CASH)
+    reference   = models.CharField(max_length=100, null=True, blank=True)
+    notes       = models.TextField(blank=True, default="")
+    occurred_at = models.DateTimeField(default=timezone.now)
+    created_at  = models.DateTimeField(auto_now_add=True)
+
+    receipt = models.ForeignKey(
+        Receipt,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cash_movements",
+    )
+    expense_payment = models.ForeignKey(
+        "expenses.ExpensePayment",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cash_movements",
+    )
+    salary_payment = models.ForeignKey(
+        "hr.SalaryPayment",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cash_movements",
+    )
+
+    class Meta:
+        ordering = ["-occurred_at"]
+        indexes = [
+            models.Index(fields=["pos_session", "occurred_at"]),
+            models.Index(fields=["direction", "occurred_at"]),
+            models.Index(fields=["category", "occurred_at"]),
+            models.Index(fields=["created_at"]),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                check=models.Q(amount__gt=0),
+                name="cash_movement_amount_gt_zero",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.direction} {self.category} {self.amount} ({self.method})"

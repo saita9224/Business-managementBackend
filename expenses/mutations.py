@@ -120,6 +120,16 @@ class ExpenseMutation:
             # middleware may expose it as a lazy object whose evaluation can
             # touch the ORM and is unsafe in this async resolver.
             def run_create_expense():
+                pos_session = None
+                if data.initial_payment_pos_session_id is not None:
+                    from POS.models import POSSession
+                    pos_session = POSSession.objects.filter(
+                        pk=data.initial_payment_pos_session_id
+                    ).first()
+                    if not pos_session:
+                        raise ValidationError(
+                            f"POS session {data.initial_payment_pos_session_id} not found"
+                        )
                 return create_expense_item(
                     supplier_id=data.supplier_id,
                     supplier_name=data.supplier_name,
@@ -136,6 +146,9 @@ class ExpenseMutation:
                     auto_deduct_on_sale=data.auto_deduct_on_sale,
                     product_client_id=data.product_client_id,
                     initial_payment=data.amount_paid,
+                    initial_payment_method=data.initial_payment_method,
+                    initial_payment_reference=data.initial_payment_reference,
+                    initial_payment_pos_session=pos_session,
                     performed_by=info.context.user,
                     packaging=data.packaging,
                 )
@@ -182,10 +195,24 @@ class ExpenseMutation:
         data: PayBalanceInput,
     ) -> ExpenseItemType:
         try:
-            result = await sync_to_async(record_payment)(
-                expense_id=data.expense_id,
-                amount=data.amount,
-            )
+            def run_pay():
+                pos_session = None
+                if data.pos_session_id is not None:
+                    from POS.models import POSSession
+                    pos_session = POSSession.objects.filter(pk=data.pos_session_id).first()
+                    if not pos_session:
+                        raise ValidationError(f"POS session {data.pos_session_id} not found")
+                return record_payment(
+                    expense_id=data.expense_id,
+                    amount=data.amount,
+                    client_id=data.client_id,
+                    paid_by=info.context.user,
+                    method=data.method,
+                    reference=data.reference,
+                    pos_session=pos_session,
+                )
+
+            result = await sync_to_async(run_pay)()
             return result["expense"]
         except ValidationError as e:
             raise GraphQLError(format_validation_error(e))

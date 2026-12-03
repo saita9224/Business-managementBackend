@@ -9,7 +9,7 @@ from asgiref.sync import sync_to_async
 
 from employees.decorators import permission_required
 
-from .models import POSSession, Receipt, MenuItem, MenuCategory, CreditAccount
+from .models import POSSession, Receipt, MenuItem, MenuCategory, CreditAccount, CashMovement
 from .services import ensure_default_menu_categories, get_menu_with_frequency
 from .types import (
     POSSessionType,
@@ -19,6 +19,7 @@ from .types import (
     CreditAccountType,
     UnpricedProductType,
     MenuCategoryType,
+    CashMovementType,
 )
 
 RECEIPT_SELECT = [
@@ -371,3 +372,34 @@ class POSQuery:
             )
             for p in products
         ]
+
+    # ── CASH MOVEMENTS ────────────────────────────────────
+
+    @strawberry.field
+    @permission_required("pos.cash_movement")
+    async def cash_movements(
+        self,
+        info: Info,
+        pos_session_id: Optional[strawberry.ID] = None,
+        direction: Optional[str] = None,
+        category: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> List[CashMovementType]:
+        def fetch():
+            qs = CashMovement.objects.select_related("recorded_by", "pos_session").order_by("-occurred_at")
+            if pos_session_id is not None:
+                try:
+                    qs = qs.filter(pos_session_id=int(pos_session_id))
+                except (TypeError, ValueError):
+                    qs = qs.filter(pos_session__client_id=str(pos_session_id))
+            if direction:
+                qs = qs.filter(direction=direction.strip().upper())
+            if category:
+                qs = qs.filter(category=category.strip().upper())
+            if limit is not None:
+                return list(qs[offset: offset + min(limit, 1000)])
+            if offset:
+                return list(qs[offset:])
+            return list(qs)
+        return await sync_to_async(fetch)()

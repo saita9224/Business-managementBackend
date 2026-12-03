@@ -27,6 +27,7 @@ from .models import (
     MenuCategory,
     MenuItem,
     MenuItemIngredient,
+    CashMovement,
 )
 
 TWO = Decimal("0.01")
@@ -121,7 +122,14 @@ def open_pos_session(
     *,
     employee: Employee,
     opening_cash: Decimal | float | str = 0,
-) -> POSSession:
+    client_id: str | None = None,
+    return_created: bool = False,
+) -> POSSession | tuple[POSSession, bool]:
+
+    if client_id:
+        existing = POSSession.objects.filter(client_id=client_id).first()
+        if existing:
+            return (existing, False) if return_created else existing
 
     if POSSession.objects.filter(employee=employee, is_active=True).exists():
         raise ValidationError("Employee already has an active POS session.")
@@ -129,25 +137,35 @@ def open_pos_session(
     session = POSSession(
         employee=employee,
         opening_cash=Decimal(str(opening_cash)),
+        client_id=client_id,
     )
     session.full_clean()
     session.save()
-    return session
+    return (session, True) if return_created else session
 
 
 def close_pos_session(
     *,
-    session_id: int,
+    session_id: int | None = None,
+    session: POSSession | None = None,
     closing_cash: Decimal | float | str,
-) -> POSSession:
+    return_created: bool = False,
+) -> POSSession | tuple[POSSession, bool]:
 
-    session = get_object_or_404(POSSession, id=session_id, is_active=True)
+    if session is None:
+        session = get_object_or_404(POSSession, id=session_id)
+
+    if not session.is_active:
+        if return_created:
+            return session, False
+        raise ValidationError("POS session is already closed.")
+
     session.closing_cash = Decimal(str(closing_cash))
     session.closed_at    = timezone.now()
     session.is_active    = False
     session.full_clean()
     session.save()
-    return session
+    return (session, True) if return_created else session
 
 
 # =============================== RECEIPT ===============================
@@ -653,7 +671,14 @@ def create_credit_account(
     customer_phone: str | None,
     due_date,
     approved_by: Employee,
-) -> CreditAccount:
+    client_id: str | None = None,
+    return_created: bool = False,
+) -> CreditAccount | tuple[CreditAccount, bool]:
+
+    if client_id:
+        existing = CreditAccount.objects.filter(client_id=client_id).first()
+        if existing:
+            return (existing, False) if return_created else existing
 
     if receipt.status not in {Receipt.PENDING, Receipt.OPEN}:
         raise ValidationError(
@@ -673,13 +698,14 @@ def create_credit_account(
         credit_amount=balance,
         due_date=due_date,
         approved_by=approved_by,
+        client_id=client_id,
     )
     credit.full_clean()
     credit.save()
 
     receipt.status = Receipt.CREDIT
     receipt.save(update_fields=["status", "updated_at"])
-    return credit
+    return (credit, True) if return_created else credit
 
 
 # =============================== SETTLE CREDIT ===============================
@@ -691,7 +717,14 @@ def settle_credit(
     amount: Decimal | float | str,
     method: str,
     settled_by: Employee,
-) -> Payment:
+    client_id: str | None = None,
+    return_created: bool = False,
+) -> Payment | tuple[Payment, bool]:
+
+    if client_id:
+        existing = Payment.objects.filter(client_id=client_id).first()
+        if existing:
+            return (existing, False) if return_created else existing
 
     credit  = get_object_or_404(CreditAccount, pk=credit_id)
     receipt = credit.receipt
@@ -714,6 +747,7 @@ def settle_credit(
         amount=amount,
         method=method,
         received_by=settled_by,
+        client_id=client_id,
     )
     payment.full_clean()
     payment.save()
@@ -726,7 +760,7 @@ def settle_credit(
         receipt.status = Receipt.PAID
         receipt.save(update_fields=["status", "updated_at"])
 
-    return payment
+    return (payment, True) if return_created else payment
 
 
 # =============================== REFUNDS ===============================
@@ -738,6 +772,9 @@ def refund_receipt(
     reason: str,
     refunded_by: Employee,
     restock_inventory: bool = False,
+    refund_method: str | None = None,
+    pos_session: POSSession | None = None,
+    cash_out_client_id: str | None = None,
 ) -> Receipt:
 
     receipt = Receipt.objects.select_for_update().get(pk=receipt_id)
@@ -769,6 +806,23 @@ def refund_receipt(
     receipt.refunded_by   = refunded_by
     receipt.refunded_at   = timezone.now()
     receipt.save()
+
+    if refund_method and refund_method.strip().upper() == CashMovement.CASH:
+        paid_total = receipt.payments.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        if paid_total > 0:
+            CashMovement.objects.create(
+                client_id=cash_out_client_id,
+                pos_session=pos_session or receipt.session,
+                recorded_by=refunded_by,
+                direction=CashMovement.OUT,
+                category=CashMovement.CASH_REFUND,
+                amount=paid_total,
+                method=CashMovement.CASH,
+                notes=f"Refund for {receipt.receipt_number}: {reason}",
+                occurred_at=receipt.refunded_at,
+                receipt=receipt,
+            )
+
     return receipt
 
 
@@ -942,3 +996,65 @@ def menu_item_recipe_cost(menu_item: MenuItem) -> Decimal:
         if cost is not None:
             total += ing.quantity * cost
     return total.quantize(TWO, rounding=ROUND_HALF_UP)
+
+
+# =============================== CASH MOVEMENTS ===============================
+
+@transaction.atomic
+def record_cash_movement(
+    *,
+    recorded_by: Employee,
+    direction: str,
+    category: str,
+    amount: Decimal | float | str,
+    method: str = CashMovement.CASH,
+    pos_session: POSSession | None = None,
+    reference: str | None = None,
+    notes: str = "",
+    client_id: str | None = None,
+    occurred_at=None,
+    receipt: Receipt | None = None,
+    expense_payment=None,
+    salary_payment=None,
+) -> tuple[CashMovement, bool]:
+    if client_id:
+        existing = CashMovement.objects.filter(client_id=client_id).first()
+        if existing:
+            return existing, False
+
+    direction = (direction or "").strip().upper()
+    if direction not in {CashMovement.IN, CashMovement.OUT}:
+        raise ValidationError("direction must be IN or OUT.")
+
+    category = (category or "").strip().upper()
+    valid_categories = {c[0] for c in CashMovement.CATEGORY_CHOICES}
+    if category not in valid_categories:
+        raise ValidationError(f"Invalid cash movement category: {category}")
+
+    method = (method or CashMovement.CASH).strip().upper()
+    valid_methods = {m[0] for m in CashMovement.METHOD_CHOICES}
+    if method not in valid_methods:
+        raise ValidationError(f"Invalid cash movement method: {method}")
+
+    amount_dec = Decimal(str(amount)).quantize(TWO, rounding=ROUND_HALF_UP)
+    if amount_dec <= 0:
+        raise ValidationError("Cash movement amount must be greater than zero.")
+
+    movement = CashMovement(
+        client_id=client_id,
+        pos_session=pos_session,
+        recorded_by=recorded_by,
+        direction=direction,
+        category=category,
+        amount=amount_dec,
+        method=method,
+        reference=(reference or "").strip() or None,
+        notes=notes or "",
+        occurred_at=occurred_at or timezone.now(),
+        receipt=receipt,
+        expense_payment=expense_payment,
+        salary_payment=salary_payment,
+    )
+    movement.full_clean()
+    movement.save()
+    return movement, True

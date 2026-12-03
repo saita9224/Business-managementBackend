@@ -398,7 +398,7 @@ def review_leave(
     leave_request.reviewed_at  = timezone.now()
     leave_request.review_notes = review_notes
     leave_request.save(update_fields=[
-        "status", "reviewed_by", "reviewed_at", "review_notes",
+        "status", "reviewed_by", "reviewed_at", "review_notes", "updated_at",
     ])
     return leave_request
 
@@ -523,7 +523,7 @@ def approve_payslip(
     salary_record.approved_by = approved_by
     salary_record.approved_at = timezone.now()
     salary_record.save(update_fields=[
-        "status", "approved_by", "approved_at",
+        "status", "approved_by", "approved_at", "updated_at",
     ])
     return salary_record
 
@@ -537,6 +537,7 @@ def add_salary_payment(
     paid_by,
     reference:      str | None = None,
     notes:          str | None = None,
+    client_id:      str | None = None,
 ) -> SalaryPayment:
     """
     Records a salary payment against a payslip.
@@ -548,6 +549,11 @@ def add_salary_payment(
     PARTIAL  → PARTIAL  (another partial)
     PARTIAL  → PAID     (final payment clears balance)
     """
+
+    if client_id:
+        existing = SalaryPayment.objects.filter(client_id=client_id).first()
+        if existing:
+            return existing
 
     if salary_record.status not in {
         SalaryRecord.APPROVED,
@@ -583,6 +589,7 @@ def add_salary_payment(
         notes=notes,
         paid_by=paid_by,
         paid_at=timezone.now(),
+        client_id=client_id,
     )
 
     # ── Update denormalized fields on SalaryRecord ────
@@ -595,8 +602,24 @@ def add_salary_payment(
         salary_record.status = SalaryRecord.PARTIAL
 
     salary_record.save(update_fields=[
-        "total_paid", "balance", "status",
+        "total_paid", "balance", "status", "updated_at",
     ])
+
+    if payment.payment_method == SalaryPayment.CASH:
+        from POS.models import CashMovement
+        CashMovement.objects.create(
+            recorded_by=paid_by,
+            direction=CashMovement.OUT,
+            category=CashMovement.SALARY_PAYMENT,
+            amount=amount,
+            method=CashMovement.CASH,
+            notes=(
+                f"Salary payment: {salary_record.employee.name} "
+                f"{salary_record.period_year}/{salary_record.period_month:02d}"
+            ),
+            occurred_at=payment.paid_at,
+            salary_payment=payment,
+        )
 
     return payment
 
@@ -675,7 +698,7 @@ def regenerate_payslip(
     salary_record.save(update_fields=[
         "base_monthly", "working_days", "days_present",
         "days_on_leave", "gross_amount", "deductions",
-        "net_amount", "balance",
+        "net_amount", "balance", "updated_at",
     ])
 
     return salary_record

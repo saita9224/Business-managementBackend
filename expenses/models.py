@@ -157,6 +157,18 @@ class ExpenseItem(models.Model):
 
 class ExpensePayment(models.Model):
 
+    CASH          = "CASH"
+    MPESA         = "MPESA"
+    BANK_TRANSFER = "BANK_TRANSFER"
+    CARD          = "CARD"
+
+    PAYMENT_METHODS = [
+        (CASH,          "Cash"),
+        (MPESA,         "M-Pesa"),
+        (BANK_TRANSFER, "Bank Transfer"),
+        (CARD,          "Card"),
+    ]
+
     expense = models.ForeignKey(
         ExpenseItem,
         on_delete=models.CASCADE,
@@ -166,6 +178,35 @@ class ExpensePayment(models.Model):
     amount = models.DecimalField(
         max_digits=12,
         decimal_places=2
+    )
+
+    method = models.CharField(
+        max_length=20,
+        choices=PAYMENT_METHODS,
+        null=True,
+        blank=True,
+    )
+
+    reference = models.CharField(
+        max_length=100,
+        null=True,
+        blank=True,
+    )
+
+    paid_by = models.ForeignKey(
+        "employees.Employee",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="expense_payments_made",
+    )
+
+    pos_session = models.ForeignKey(
+        "POS.POSSession",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="expense_payments",
     )
 
     client_id = models.UUIDField(

@@ -108,6 +108,11 @@ class POSSessionType:
     is_active: bool
 
     @strawberry.field
+    def client_id(self) -> Optional[str]:
+        value = getattr(self, "client_id", None)
+        return str(value) if value else None
+
+    @strawberry.field
     async def employee(self, info: Info) -> EmployeeType:
         return await sync_to_async(lambda: self.employee)()
 
@@ -128,6 +133,11 @@ class ReceiptType:
     table_note: str
     created_at: datetime
     submitted_at: Optional[datetime]
+
+    @strawberry.field
+    def client_id(self) -> Optional[str]:
+        value = getattr(self, "client_id", None)
+        return str(value) if value else None
 
     @strawberry.field
     async def created_by(self, info: Info) -> EmployeeType:
@@ -168,6 +178,11 @@ class OrderType:
     created_at: datetime
 
     @strawberry.field
+    def client_id(self) -> Optional[str]:
+        value = getattr(self, "client_id", None)
+        return str(value) if value else None
+
+    @strawberry.field
     async def created_by(self, info: Info) -> EmployeeType:
         return await sync_to_async(lambda: self.created_by)()
 
@@ -189,6 +204,11 @@ class OrderItemType:
     line_total: Decimal
 
     @strawberry.field
+    def client_id(self) -> Optional[str]:
+        value = getattr(self, "client_id", None)
+        return str(value) if value else None
+
+    @strawberry.field
     async def price_override_by(self, info: Info) -> Optional[EmployeeType]:
         return await sync_to_async(lambda: self.price_override_by)()
 
@@ -205,6 +225,11 @@ class PaymentType:
     created_at: datetime
 
     @strawberry.field
+    def client_id(self) -> Optional[str]:
+        value = getattr(self, "client_id", None)
+        return str(value) if value else None
+
+    @strawberry.field
     async def received_by(self, info: Info) -> EmployeeType:
         return await sync_to_async(lambda: self.received_by)()
 
@@ -218,6 +243,11 @@ class CreditAccountType:
     due_date: date
     is_settled: bool
     settled_at: Optional[datetime]
+
+    @strawberry.field
+    def client_id(self) -> Optional[str]:
+        value = getattr(self, "client_id", None)
+        return str(value) if value else None
 
     @strawberry.field
     async def approved_by(self, info: Info) -> EmployeeType:
@@ -250,3 +280,32 @@ class POSStockMovementType:
         if not self.order_item_id:
             return None
         return await sync_to_async(lambda: self.order_item)()
+
+
+@strawberry.type
+class CashMovementType:
+    id: strawberry.ID
+    direction: str
+    category: str
+    amount: Decimal
+    method: str
+    reference: Optional[str]
+    notes: str
+    occurred_at: datetime
+    created_at: datetime
+    pos_session_id: Optional[strawberry.ID]
+    recorded_by_id: Optional[strawberry.ID]
+    receipt_id: Optional[strawberry.ID]
+    expense_payment_id: Optional[strawberry.ID]
+    salary_payment_id: Optional[strawberry.ID]
+
+    @strawberry.field
+    def client_id(self) -> Optional[str]:
+        value = getattr(self, "client_id", None)
+        return str(value) if value else None
+
+    @strawberry.field
+    async def recorded_by(self, info: Info) -> Optional[EmployeeType]:
+        if not self.recorded_by_id:
+            return None
+        return await sync_to_async(lambda: self.recorded_by)()
