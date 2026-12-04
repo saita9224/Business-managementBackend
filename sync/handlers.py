@@ -133,7 +133,7 @@ def handle_add_order_item(
         order=order,
         product=product,
         quantity=payload.get("quantity", 1),
-        final_price=payload.get("final_price", 0),
+        final_price=payload.get("final_price", payload.get("finalPrice", 0)),
         sold_by=user,
         price_override_reason=payload.get("price_override_reason"),
         client_id=client_id,
@@ -640,6 +640,15 @@ def handle_create_credit(
     receipt = _resolve(Receipt, receipt_ref)
     if not receipt:
         raise ValidationError(f"Receipt {receipt_ref} not found")
+
+    existing_credit = CreditAccount.objects.filter(receipt=receipt).first()
+    if existing_credit:
+        return False, {
+            "credit_id": existing_credit.id,
+            "receipt_id": existing_credit.receipt_id,
+            "credit_amount": str(existing_credit.credit_amount),
+            "is_settled": existing_credit.is_settled,
+        }
 
     due_date = date.fromisoformat(due_date_raw) if isinstance(due_date_raw, str) else due_date_raw
     credit, created = svc_create_credit_account(

@@ -202,6 +202,7 @@ def serialize_pos_session(s: POSSession) -> Dict[str, Any]:
         "id": str(s.id),
         "client_id": str(s.client_id) if s.client_id else None,
         "employee_id": str(s.employee_id),
+        "employee_name": s.employee.name if s.employee_id else None,
         "opening_cash": str(s.opening_cash),
         "closing_cash": str(s.closing_cash) if s.closing_cash is not None else None,
         "is_active": s.is_active,
