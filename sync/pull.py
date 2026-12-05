@@ -20,7 +20,8 @@ from POS.models import (
     CashMovement,
 )
 from expenses.models import ExpenseItem, ExpensePayment
-from hr.models import AttendanceRecord, LeaveRequest, SalaryRecord, SalaryPayment
+from hr.models import AttendanceRecord, LeaveRequest, SalaryRecord, SalaryPayment, EmployeeContract
+from employees.models import Employee
 
 
 def _parse_timestamp(last_pulled_at: Optional[float]) -> Optional[datetime]:
@@ -55,6 +56,9 @@ def serialize_product(p: Product) -> Dict[str, Any]:
         "unit": p.unit,
         "current_stock": current_stock,
         "auto_deduct_on_sale": p.auto_deduct_on_sale,
+        "cost_per_unit": str(p.cost_per_unit) if p.cost_per_unit is not None else None,
+        "cost_generated": p.cost_generated,
+        "reorder_level": str(p.reorder_level) if p.reorder_level is not None else None,
         "created_at": _to_epoch_ms(p.created_at),
         "updated_at": _to_epoch_ms(p.updated_at),
     }
@@ -306,6 +310,37 @@ def serialize_salary_record(sr: SalaryRecord) -> Dict[str, Any]:
     }
 
 
+def serialize_employee(e: Employee) -> Dict[str, Any]:
+    return {
+        "id": str(e.id),
+        "name": e.name,
+        "email": e.email,
+        "phone": e.phone,
+        "is_active": e.is_active,
+        "created_at": _to_epoch_ms(e.created_at),
+    }
+
+
+def serialize_employee_contract(c: EmployeeContract) -> Dict[str, Any]:
+    # base_monthly intentionally excluded — salary data stays
+    # server-side; salary_records already carry the amounts.
+    return {
+        "id": str(c.id),
+        "employee_id": str(c.employee_id),
+        "department": c.department,
+        "position": c.position,
+        "employment_type": c.employment_type,
+        "date_hired": c.date_hired.isoformat() if c.date_hired else None,
+        "check_in_time": c.check_in_time.isoformat() if c.check_in_time else None,
+        "late_threshold_mins": c.late_threshold_mins,
+        "working_days_per_week": c.working_days_per_week,
+        "leave_pay_policy": c.leave_pay_policy,
+        "is_active": c.is_active,
+        "created_at": _to_epoch_ms(c.created_at),
+        "updated_at": _to_epoch_ms(c.updated_at),
+    }
+
+
 def serialize_salary_payment(sp: SalaryPayment) -> Dict[str, Any]:
     return {
         "id": str(sp.id),
@@ -385,6 +420,8 @@ TABLE_PERMISSIONS = {
     "leave_requests":     "hr.view_leave",
     "salary_records":     "hr.view_salary",
     "salary_payments":    "hr.view_salary",
+    "employees":          "employee.view",
+    "employee_contracts": "hr.view_contracts",
 }
 
 _EMPTY_CHANGES = {"created": [], "updated": [], "deleted": []}
@@ -453,6 +490,8 @@ def extract_pull_changes(last_pulled_at: Optional[float], user=None) -> Dict[str
         "leave_requests": get_table_changes(LeaveRequest, serialize_leave_request, since_dt, has_updated_at=True) if allowed("leave_requests") else dict(_EMPTY_CHANGES),
         "salary_records": get_table_changes(SalaryRecord, serialize_salary_record, since_dt, has_updated_at=True) if allowed("salary_records") else dict(_EMPTY_CHANGES),
         "salary_payments": get_table_changes(SalaryPayment, serialize_salary_payment, since_dt, has_updated_at=False, created_field="paid_at") if allowed("salary_payments") else dict(_EMPTY_CHANGES),
+        "employees": get_table_changes(Employee, serialize_employee, since_dt, has_updated_at=False) if allowed("employees") else dict(_EMPTY_CHANGES),
+        "employee_contracts": get_table_changes(EmployeeContract, serialize_employee_contract, since_dt, has_updated_at=True) if allowed("employee_contracts") else dict(_EMPTY_CHANGES),
     }
 
     current_timestamp = float(int(datetime.now(timezone.utc).timestamp() * 1000))

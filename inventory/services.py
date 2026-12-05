@@ -358,6 +358,7 @@ def create_product(
     unit:                str,
     category=None,
     auto_deduct_on_sale: bool = False,
+    reorder_level=None,
 ) -> tuple:
 
     name = (name or "").strip()
@@ -371,6 +372,7 @@ def create_product(
             "unit":                unit,
             "category":            category,
             "auto_deduct_on_sale": auto_deduct_on_sale,
+            "reorder_level":       reorder_level,
         },
     )
 
@@ -391,6 +393,7 @@ def create_product_with_stock(
     performed_by,
     auto_deduct_on_sale: bool = False,
     packaging:           str | None = None,
+    reorder_level=None,
 ) -> dict:
 
     from expenses.models import ExpenseItem
@@ -416,6 +419,7 @@ def create_product_with_stock(
             "unit":                unit,
             "category":            category,
             "auto_deduct_on_sale": auto_deduct_on_sale,
+            "reorder_level":       reorder_level,
         },
     )
 

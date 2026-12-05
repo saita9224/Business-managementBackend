@@ -89,6 +89,9 @@ class StockHealthItemType:
     unit:              str
     current_stock:     Decimal
     status:            str
+    reorder_level:     Optional[Decimal]
+    avg_daily_usage:   Decimal
+    stock_coverage_days: Optional[Decimal]
     total_in:          Decimal
     total_out:         Decimal
     total_adjustments: Decimal

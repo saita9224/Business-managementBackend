@@ -55,6 +55,20 @@ class Product(models.Model):
     # automatically from historic averages.
     cost_generated = models.BooleanField(default=False)
 
+    # Par level / reorder point: when current_stock drops to or below
+    # this value the stock health report flags the product as LOW.
+    # Null means "use the system default" (currently < 10 units).
+    reorder_level = models.DecimalField(
+        max_digits=12,
+        decimal_places=3,
+        null=True,
+        blank=True,
+        help_text=(
+            "Minimum stock level (par level). Stock at or below this "
+            "value is flagged LOW. Leave empty to use the default threshold."
+        ),
+    )
+
     auto_deduct_on_sale = models.BooleanField(
         default=False,
         help_text=(

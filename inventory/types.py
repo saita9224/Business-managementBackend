@@ -144,6 +144,7 @@ class ProductType:
     unit:                str
     auto_deduct_on_sale: bool
     cost_per_unit:       Optional[float]
+    reorder_level:       Optional[float]
     created_at:          datetime
 
     # category is now a CategoryType object, not a plain string

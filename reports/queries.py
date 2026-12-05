@@ -398,13 +398,40 @@ class ReportQuery:
                 for row in period_movements
             }
 
+            # Trailing 30-day OUT usage → average daily consumption.
+            # Used for the descriptive "days of stock" signal; the
+            # reorder point itself will incorporate lead time later.
+            usage_start = end_dt - timedelta(days=30)
+            usage_rows = (
+                StockMovement.objects
+                .filter(
+                    movement_type=StockMovement.OUT,
+                    created_at__gte=usage_start,
+                    created_at__lt=end_dt,
+                )
+                .values("product_id")
+                .annotate(
+                    total_out=Coalesce(
+                        Sum("quantity"),
+                        ZERO, output_field=DecimalField()
+                    ),
+                )
+            )
+            avg_daily_map = {
+                row["product_id"]: _dec(row["total_out"]) / Decimal("30")
+                for row in usage_rows
+            }
+
             result = []
             for product in products:
                 current_stock = stock_map.get(product.id, ZERO)
                 period        = period_map.get(product.id, {})
+                avg_daily     = avg_daily_map.get(product.id, ZERO)
 
                 if current_stock <= 0:
                     status = "OUT"
+                elif product.reorder_level is not None:
+                    status = "LOW" if current_stock <= product.reorder_level else "OK"
                 elif current_stock < 10:
                     status = "LOW"
                 else:
@@ -417,6 +444,12 @@ class ReportQuery:
                         unit=product.unit,
                         current_stock=current_stock,
                         status=status,
+                        reorder_level=product.reorder_level,
+                        avg_daily_usage=_dec(avg_daily),
+                        stock_coverage_days=(
+                            (current_stock / avg_daily).quantize(Decimal("0.1"))
+                            if avg_daily > 0 else None
+                        ),
                         total_in=_dec(period.get("period_in", 0)),
                         total_out=_dec(period.get("period_out", 0)),
                         total_adjustments=_dec(period.get("period_adj", 0)),

@@ -48,6 +48,7 @@ class CreateProductInput:
     unit:                str
     category_id:         Optional[strawberry.ID] = None
     auto_deduct_on_sale: bool = False
+    reorder_level:       Optional[float] = None
 
 
 @strawberry.input
@@ -59,6 +60,13 @@ class CreateProductWithStockInput:
     expense_item_id:     strawberry.ID
     auto_deduct_on_sale: bool = False
     packaging:           Optional[str] = None
+    reorder_level:       Optional[float] = None
+
+
+@strawberry.input
+class UpdateProductReorderLevelInput:
+    product_id:    strawberry.ID
+    reorder_level: Optional[float] = None
 
 
 @strawberry.input
@@ -215,6 +223,7 @@ class InventoryMutation:
                 unit=input.unit,
                 category=category,
                 auto_deduct_on_sale=input.auto_deduct_on_sale,
+                reorder_level=input.reorder_level,
             )
 
             # Reload with category pre-fetched so wrap_product
@@ -265,6 +274,7 @@ class InventoryMutation:
                 performed_by=employee,
                 auto_deduct_on_sale=input.auto_deduct_on_sale,
                 packaging=input.packaging,
+                reorder_level=input.reorder_level,
             )
 
             # Reload with category pre-fetched
@@ -273,6 +283,40 @@ class InventoryMutation:
                 .select_related("category")
                 .get(pk=result["product"].pk)
             )
+
+        try:
+            product = await sync_to_async(run)()
+        except Exception as e:
+            raise GraphQLError(str(e))
+
+        stock = await info.context.current_stock_loader.load(product.id)
+        return wrap_product(product, float(stock or 0))
+
+    # --------------------------------------------------------
+    # UPDATE PRODUCT REORDER LEVEL (par level)
+    # --------------------------------------------------------
+    @strawberry.mutation
+    @permission_required("inventory.product.update")
+    async def update_product_reorder_level(
+        self,
+        info:  Info,
+        input: UpdateProductReorderLevelInput,
+    ) -> ProductType:
+
+        def run():
+            try:
+                product = Product.objects.select_related("category").get(
+                    pk=input.product_id
+                )
+            except Product.DoesNotExist:
+                raise ValueError("Product not found")
+
+            if input.reorder_level is not None and input.reorder_level < 0:
+                raise ValueError("Reorder level cannot be negative")
+
+            product.reorder_level = input.reorder_level
+            product.save(update_fields=["reorder_level", "updated_at"])
+            return product
 
         try:
             product = await sync_to_async(run)()

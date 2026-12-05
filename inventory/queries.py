@@ -41,6 +41,11 @@ def wrap_product(product: Product, current_stock: float) -> ProductType:
             if product.cost_per_unit is not None
             else None
         ),
+        reorder_level=(
+            float(product.reorder_level)
+            if product.reorder_level is not None
+            else None
+        ),
         created_at=product.created_at,
         _current_stock=current_stock,
     )
