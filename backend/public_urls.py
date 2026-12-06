@@ -15,6 +15,7 @@ from authentication.mutations import AuthMutation
 
 from backend.extensions import DepthLimitExtension, GraphQLLoggingExtension
 from backend.graphql_context import inject_dataloaders
+from backend.health        import liveness as health_live, readiness as health_ready
 from backend.schema        import schema
 
 
@@ -194,6 +195,8 @@ def platform_status(request):
 urlpatterns = [
     path("admin/", admin.site.urls),
     path("status/", platform_status),
+    path("health/live/", health_live),
+    path("health/ready/", health_ready),
     path("api/tenants/", include("tenants.urls")),
     path("tenants/", include("tenants.urls")),
 

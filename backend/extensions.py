@@ -82,6 +82,21 @@ def _get_context_user(context):
     return getattr(context, "user", None)
 
 
+def _capture_to_sentry(exc: BaseException, op_name: str, op_type: str) -> None:
+    """Report unexpected GraphQL errors to Sentry if configured."""
+    try:
+        import sentry_sdk
+    except ImportError:
+        return
+    try:
+        with sentry_sdk.new_scope() as scope:
+            scope.set_tag("graphql_operation", op_name)
+            scope.set_tag("graphql_type", op_type)
+            sentry_sdk.capture_exception(exc)
+    except Exception:
+        pass
+
+
 def _get_operation_type(execution_context) -> str:
     document = getattr(execution_context, "graphql_document", None)
     if not document:
@@ -140,8 +155,18 @@ class GraphQLLoggingExtension(SchemaExtension):
                 ]
                 error_messages = [str(err.message) for err in errors]
                 extra["errors"] = error_messages
+                extra["error_types"] = [
+                    type(err.original_error).__name__
+                    if getattr(err, "original_error", None) is not None
+                    else "GraphQLError"
+                    for err in errors
+                ]
 
                 if unexpected:
+                    # Unexpected exception — operation failed
+                    extra["outcome"] = "failed"
+                    extra["graphql_success"] = False
+                    _capture_to_sentry(unexpected[0].original_error, op_name, op_type)
                     logger.error(
                         "GraphQL %s %s failed in %.2fms (%d error(s)): %s",
                         op_type,
@@ -153,16 +178,21 @@ class GraphQLLoggingExtension(SchemaExtension):
                         extra=extra,
                     )
                 else:
+                    # Expected GraphQLError — business-level rejection
+                    # (validation, insufficient stock, auth, etc.)
+                    extra["outcome"] = "rejected"
+                    extra["graphql_success"] = False
                     logger.warning(
-                        "GraphQL %s %s returned %d error(s) in %.2fms: %s",
+                        "GraphQL %s %s rejected in %.2fms: %s",
                         op_type,
                         op_name,
-                        len(errors),
                         duration_ms,
                         "; ".join(error_messages),
                         extra=extra,
                     )
             else:
+                extra["outcome"] = "success"
+                extra["graphql_success"] = True
                 logger.info(
                     "GraphQL %s %s completed in %.2fms",
                     op_type,

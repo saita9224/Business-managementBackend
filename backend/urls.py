@@ -11,6 +11,7 @@ from .schema import schema
 from backend.graphql_context import inject_dataloaders
 
 from backend.public_urls import public_schema
+from backend.health import liveness as health_live, readiness as health_ready
 
 
 class CustomGraphQLView(AsyncGraphQLView):
@@ -30,6 +31,10 @@ class CustomGraphQLView(AsyncGraphQLView):
 
 
 urlpatterns = [
+    # Health checks (liveness/readiness)
+    path("health/live/", health_live),
+    path("health/ready/", health_ready),
+
     # Django admin — scoped to the current tenant's schema.
     path("admin/", admin.site.urls),
 

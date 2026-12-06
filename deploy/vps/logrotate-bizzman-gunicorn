@@ -1,0 +1,19 @@
+# /etc/logrotate.d/bizzman-gunicorn
+# Rotates Gunicorn access/error logs (gunicorn does not rotate them itself).
+#
+# Install:
+#   sudo cp deploy/vps/logrotate-bizzman-gunicorn /etc/logrotate.d/bizzman-gunicorn
+#
+# copytruncate avoids needing to signal gunicorn; logs are small enough
+# that a brief copy window is acceptable.
+
+/home/collins/logs/gunicorn/*.log {
+    daily
+    rotate 14
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+    create 0644 collins collins
+}

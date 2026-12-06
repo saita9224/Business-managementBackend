@@ -24,6 +24,7 @@ python-decouple==3.8
 python-dotenv==1.2.1
 six==1.17.0
 sqlparse==0.5.3
+sentry-sdk[django]>=2.20,<3.0
 strawberry-graphql==0.286.0
 strawberry-graphql-django==0.67.0
 typing_extensions==4.15.0
