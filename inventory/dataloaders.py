@@ -13,7 +13,13 @@ from django.db.models import (
 )
 from strawberry.dataloader import DataLoader
 
-from .models import Product, ProductPackaging, StockMovement, StockReconciliation
+from .models import (
+    Product,
+    ProductPackaging,
+    StockMovement,
+    StockReconciliation,
+    ReasonProduct,
+)
 
 
 # ────────────────────────────────────────────────
@@ -130,6 +136,26 @@ async def load_packagings_by_product(
 
 
 # ────────────────────────────────────────────────
+# Load reason BOM rows by stock movement reason
+# ────────────────────────────────────────────────
+async def load_reason_products_by_reason(
+    keys: List[int],
+) -> List[List[ReasonProduct]]:
+    rows = await sync_to_async(list)(
+        ReasonProduct.objects
+        .filter(reason_id__in=keys)
+        .select_related("product")
+        .order_by("product__name")
+    )
+
+    grouped: Dict[int, List[ReasonProduct]] = defaultdict(list)
+    for rp in rows:
+        grouped[rp.reason_id].append(rp)
+
+    return [grouped.get(reason_id, []) for reason_id in keys]
+
+
+# ────────────────────────────────────────────────
 # Loader factory (request-scoped)
 # ────────────────────────────────────────────────
 def create_inventory_dataloaders():
@@ -150,5 +176,8 @@ def create_inventory_dataloaders():
         ),
         "packagings_by_product_loader": DataLoader(
             load_fn=load_packagings_by_product
+        ),
+        "reason_products_by_reason": DataLoader(
+            load_fn=load_reason_products_by_reason
         ),
     }

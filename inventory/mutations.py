@@ -1,5 +1,6 @@
 # inventory/mutations.py
 
+from decimal import Decimal
 from typing import Optional, List
 
 import strawberry
@@ -9,7 +10,13 @@ from asgiref.sync import sync_to_async
 
 from employees.decorators import permission_required
 
-from .models import Product, StockReconciliation, Category, StockMovementReason
+from .models import (
+    Product,
+    StockReconciliation,
+    Category,
+    StockMovementReason,
+    ReasonProduct,
+)
 from .queries import wrap_product
 from .services import (
     add_stock                  as add_stock_service,
@@ -126,6 +133,12 @@ class SubmitReconciliationInput:
 # ============================================================
 
 @strawberry.input
+class ReasonProductInput:
+    product_id: strawberry.ID
+    quantity:   float
+
+
+@strawberry.input
 class CreateStockMovementReasonInput:
     code: str
     name: str
@@ -140,6 +153,7 @@ class CreateStockMovementReasonInput:
     sort_order: int = 0
     linked_menu_item_ids: Optional[List[strawberry.ID]] = None
     linked_product_ids: Optional[List[strawberry.ID]] = None
+    reason_products: Optional[List[ReasonProductInput]] = None
 
 
 @strawberry.input
@@ -158,6 +172,68 @@ class UpdateStockMovementReasonInput:
     is_active: Optional[bool] = None
     linked_menu_item_ids: Optional[List[strawberry.ID]] = None
     linked_product_ids: Optional[List[strawberry.ID]] = None
+    reason_products: Optional[List[ReasonProductInput]] = None
+
+
+def _sync_reason_products(reason, reason_products, linked_product_ids):
+    """
+    Replace the reason's BOM rows (ReasonProduct).
+    `reason_products` entries carry explicit quantities; legacy
+    `linked_product_ids` map to quantity=1. No-op when both are None.
+    """
+    if reason_products is None and linked_product_ids is None:
+        return
+
+    rows = []
+    seen = set()
+    if reason_products is not None:
+        for entry in reason_products:
+            pid = int(entry.product_id)
+            if pid in seen:
+                raise ValueError(f"Duplicate product {pid} in reason products")
+            seen.add(pid)
+            qty = Decimal(str(entry.quantity))
+            if qty <= 0:
+                raise ValueError(
+                    "Reason product quantity must be greater than zero"
+                )
+            rows.append(
+                ReasonProduct(reason=reason, product_id=pid, quantity=qty)
+            )
+    elif linked_product_ids is not None:
+        for pid in linked_product_ids:
+            pid = int(pid)
+            if pid in seen:
+                continue
+            seen.add(pid)
+            rows.append(
+                ReasonProduct(reason=reason, product_id=pid, quantity=Decimal("1"))
+            )
+
+    if seen:
+        existing = set(
+            Product.objects.filter(pk__in=seen).values_list("pk", flat=True)
+        )
+        missing = seen - existing
+        if missing:
+            raise ValueError(f"Products not found: {sorted(missing)}")
+
+    reason.reason_products.all().delete()
+    ReasonProduct.objects.bulk_create(rows)
+
+
+def _sync_menu_item_links(reason, menu_item_ids):
+    """
+    Keep MenuItem.stock_reason in sync with the legacy
+    linked_menu_items M2M when a reason mutation provides the list.
+    """
+    from POS.models import MenuItem
+
+    ids = [int(mid) for mid in menu_item_ids]
+    MenuItem.objects.filter(pk__in=ids).update(stock_reason=reason)
+    MenuItem.objects.filter(stock_reason=reason).exclude(pk__in=ids).update(
+        stock_reason=None
+    )
 
 
 # ============================================================
@@ -686,15 +762,16 @@ class InventoryMutation:
             )
             
             # Link to menu items and products if provided
-            if input.linked_menu_item_ids:
+            if input.linked_menu_item_ids is not None:
                 from POS.models import MenuItem
                 menu_items = MenuItem.objects.filter(pk__in=input.linked_menu_item_ids)
                 reason.linked_menu_items.set(menu_items)
-            
-            if input.linked_product_ids:
-                products = Product.objects.filter(pk__in=input.linked_product_ids)
-                reason.linked_products.set(products)
-            
+                _sync_menu_item_links(reason, input.linked_menu_item_ids)
+
+            _sync_reason_products(
+                reason, input.reason_products, input.linked_product_ids
+            )
+
             return reason
         
         try:
@@ -772,11 +849,12 @@ class InventoryMutation:
                 from POS.models import MenuItem
                 menu_items = MenuItem.objects.filter(pk__in=input.linked_menu_item_ids)
                 reason.linked_menu_items.set(menu_items)
-            
-            if input.linked_product_ids is not None:
-                products = Product.objects.filter(pk__in=input.linked_product_ids)
-                reason.linked_products.set(products)
-            
+                _sync_menu_item_links(reason, input.linked_menu_item_ids)
+
+            _sync_reason_products(
+                reason, input.reason_products, input.linked_product_ids
+            )
+
             return reason
         
         try:

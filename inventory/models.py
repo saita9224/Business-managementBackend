@@ -237,13 +237,6 @@ class StockMovementReason(models.Model):
         help_text="Menu items whose recipes this reason represents"
     )
     
-    linked_products = models.ManyToManyField(
-        Product,
-        blank=True,
-        related_name="stock_reasons",
-        help_text="Products directly consumed by this reason"
-    )
-    
     # Consumption type
     CONSUMPTION_TYPES = [
         ("RECIPE", "Recipe-based only"),
@@ -298,6 +291,52 @@ class StockMovementReason(models.Model):
             raise ValidationError(
                 "Verification permission is required when verification is enabled"
             )
+
+
+# ======================================================
+# REASON PRODUCT (BOM for stock movement reasons)
+# ======================================================
+#
+# One row = "one portion/event of this reason consumes `quantity`
+# base units of `product`". Used by POS submit_order to deduct
+# inventory for manual menu items (no recipe, no linked product)
+# that have a stock reason configured.
+
+class ReasonProduct(models.Model):
+    client_id = models.UUIDField(
+        null=True, blank=True, unique=True, db_index=True
+    )
+    reason = models.ForeignKey(
+        StockMovementReason,
+        on_delete=models.CASCADE,
+        related_name="reason_products",
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.CASCADE,
+        related_name="reason_products",
+    )
+    quantity = models.DecimalField(
+        max_digits=12,
+        decimal_places=3,
+        help_text=(
+            "Base units of the product consumed per single sale/portion "
+            "of the reason."
+        ),
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["product__name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["reason", "product"],
+                name="unique_reason_product",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.reason.code} -> {self.product.name} x {self.quantity}"
 
 
 # ======================================================

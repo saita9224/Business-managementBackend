@@ -160,6 +160,7 @@ class CreateMenuItemInput:
     category:   str  = "other"
     is_pinned:  bool = False
     product_id: Optional[strawberry.ID] = None
+    stock_reason_id: Optional[strawberry.ID] = None
 
 
 @strawberry.input
@@ -171,6 +172,8 @@ class UpdateMenuItemInput:
     category:     Optional[str]   = None
     is_pinned:    Optional[bool]  = None
     is_available: Optional[bool]  = None
+    stock_reason_id: Optional[strawberry.ID] = None
+    clear_stock_reason: bool = False
 
 
 @strawberry.input
@@ -497,6 +500,7 @@ class POSMutation:
                 category=input.category,
                 is_pinned=input.is_pinned,
                 product_id=int(input.product_id) if input.product_id else None,
+                stock_reason_id=int(input.stock_reason_id) if input.stock_reason_id else None,
             )
         except Exception as e:
             raise GraphQLError(str(e))
@@ -515,6 +519,8 @@ class POSMutation:
                 category=input.category,
                 is_pinned=input.is_pinned,
                 is_available=input.is_available,
+                stock_reason_id=int(input.stock_reason_id) if input.stock_reason_id else None,
+                clear_stock_reason=input.clear_stock_reason,
             )
         except Exception as e:
             raise GraphQLError(str(e))

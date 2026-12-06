@@ -164,6 +164,42 @@ def get_system_reason(code: str) -> StockMovementReason:
         )
 
 
+def apply_purchase_cost(
+    *,
+    product: Product,
+    base_quantity,
+    total_cost,
+) -> None:
+    """
+    Weighted-average update of Product.cost_per_unit from a purchase.
+
+    new_cost = (old_stock * old_cost + purchase_cost) / (old_stock + purchase_qty)
+
+    Must be called BEFORE the purchase StockMovement is created, because
+    product.current_stock is derived from movements. When there is no
+    prior stock (or no prior cost), the purchase cost becomes the cost.
+    """
+    base_quantity = Decimal(str(base_quantity))
+    total_cost = Decimal(str(total_cost))
+    if base_quantity <= 0 or total_cost <= 0:
+        return
+
+    old_stock = product.current_stock
+    old_cost = product.cost_per_unit
+
+    if old_stock <= 0 or old_cost is None:
+        new_cost = total_cost / base_quantity
+    else:
+        new_cost = (
+            (old_stock * old_cost + total_cost)
+            / (old_stock + base_quantity)
+        )
+
+    product.cost_per_unit = new_cost.quantize(Decimal("0.01"))
+    product.cost_generated = False
+    product.save(update_fields=["cost_per_unit", "cost_generated", "updated_at"])
+
+
 # ======================================================
 # STOCK IN
 # ======================================================
@@ -221,6 +257,13 @@ def add_stock(
             )
 
     base_quantity = to_base_units(product, quantity, packaging)
+
+    if expense_item is not None and reason_obj.code == StockMovement.PURCHASE:
+        apply_purchase_cost(
+            product=product,
+            base_quantity=base_quantity,
+            total_cost=expense_item.unit_price * Decimal(str(quantity)),
+        )
 
     movement = StockMovement.objects.create(
         product=product,
@@ -332,10 +375,17 @@ def add_stock_from_expense(
             return existing
     # Get PURCHASE reason
     purchase_reason = get_system_reason(StockMovement.PURCHASE)
-    
+
+    base_quantity = to_base_units(product, quantity, packaging)
+    apply_purchase_cost(
+        product=product,
+        base_quantity=base_quantity,
+        total_cost=expense_item.unit_price * Decimal(str(quantity)),
+    )
+
     return StockMovement.objects.create(
         product=product,
-        quantity=to_base_units(product, quantity, packaging),
+        quantity=base_quantity,
         movement_type=StockMovement.IN,
         reason=purchase_reason,
         reason_code=purchase_reason.code,
@@ -425,10 +475,17 @@ def create_product_with_stock(
 
     # Get PURCHASE reason
     purchase_reason = get_system_reason(StockMovement.PURCHASE)
-    
+
+    base_quantity = to_base_units(product, quantity, packaging)
+    apply_purchase_cost(
+        product=product,
+        base_quantity=base_quantity,
+        total_cost=expense_item.unit_price * Decimal(str(quantity)),
+    )
+
     movement = StockMovement.objects.create(
         product=product,
-        quantity=to_base_units(product, quantity, packaging),
+        quantity=base_quantity,
         movement_type=StockMovement.IN,
         reason=purchase_reason,
         reason_code=purchase_reason.code,

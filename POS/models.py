@@ -354,6 +354,17 @@ class MenuItem(models.Model):
         null=True, blank=True,
         related_name="menu_item",
     )
+    stock_reason = models.ForeignKey(
+        "inventory.StockMovementReason",
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name="menu_items",
+        help_text=(
+            "Stock movement reason used when this item deducts inventory. "
+            "Recipe items: stamps ingredient deductions. Manual items: "
+            "deducts the reason's product list (BOM) per sale."
+        ),
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

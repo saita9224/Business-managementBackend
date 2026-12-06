@@ -52,6 +52,19 @@ class ExpenseLinkType:
 
 
 # ============================================================
+# REASON PRODUCT TYPE (BOM row for a stock movement reason)
+# ============================================================
+
+@strawberry.type
+class ReasonProductType:
+    id:           strawberry.ID
+    product_id:   strawberry.ID
+    product_name: str
+    unit:         str
+    quantity:     float
+
+
+# ============================================================
 # STOCK MOVEMENT REASON TYPE
 # ============================================================
 
@@ -73,6 +86,20 @@ class StockMovementReasonType:
     is_active: bool
     created_at: datetime
     updated_at: datetime
+
+    @strawberry.field
+    async def reason_products(self, info: Info) -> List[ReasonProductType]:
+        rows = await info.context.reason_products_by_reason.load(int(self.id))
+        return [
+            ReasonProductType(
+                id=rp.id,
+                product_id=rp.product_id,
+                product_name=rp.product.name,
+                unit=rp.product.unit or "",
+                quantity=float(rp.quantity),
+            )
+            for rp in rows
+        ]
 
 
 # ============================================================

@@ -12,8 +12,8 @@ from django.utils import timezone
 from django.utils.text import slugify
 
 from employees.models import Employee
-from inventory.models import Product, StockMovement
-from inventory.services import remove_stock
+from inventory.models import Product, StockMovement, ReasonProduct, StockMovementReason
+from inventory.services import remove_stock, get_system_reason
 from inventory.models import Product as InventoryProduct
 
 from .models import (
@@ -354,6 +354,39 @@ def add_menu_order_item(
     return item
 
 
+def _reason_consumption_rows(
+    *,
+    reason,
+    reason_products_map,
+    reason_recipes_map,
+    ingredients_map,
+    menu_item_name: str,
+) -> list:
+    """
+    Build (product, qty_per_sale, note) consumption rows for a manual
+    menu item's stock reason, honouring consumption_type:
+      DIRECT -> ReasonProduct BOM rows
+      RECIPE -> ingredients of linked menu-item recipes
+      MIXED  -> both
+    """
+    ctype = reason.consumption_type
+    rows = []
+    if ctype in ("DIRECT", "MIXED"):
+        rows.extend(
+            (rp.product, rp.quantity, f"Reason BOM: {menu_item_name}")
+            for rp in reason_products_map.get(reason.id, [])
+        )
+    if ctype in ("RECIPE", "MIXED"):
+        for recipe in reason_recipes_map.get(reason.id, []):
+            for ing in ingredients_map.get(recipe.id, []):
+                rows.append((
+                    ing.product,
+                    ing.quantity,
+                    f"Reason recipe {recipe.name}: {menu_item_name}",
+                ))
+    return rows
+
+
 # =============================== SUBMIT ORDER ===============================
 
 @transaction.atomic
@@ -393,13 +426,42 @@ def submit_order(
         p.id: p for p in Product.objects.filter(id__in=product_ids)
     }
     menu_items_map = {
-        m.id: m for m in MenuItem.objects.filter(id__in=menu_item_ids)
+        m.id: m
+        for m in MenuItem.objects.filter(id__in=menu_item_ids).select_related("stock_reason")
     }
+
+    reason_ids = {
+        m.stock_reason_id for m in menu_items_map.values() if m.stock_reason_id
+    }
+    reason_products_map = defaultdict(list)
+    reason_recipes_map = defaultdict(list)
+    if reason_ids:
+        for rp in (
+            ReasonProduct.objects
+            .filter(reason_id__in=reason_ids)
+            .select_related("product")
+        ):
+            reason_products_map[rp.reason_id].append(rp)
+        # MenuItem.stock_reason is the source of truth for which
+        # recipes a reason represents (the legacy linked_menu_items
+        # M2M is kept in sync but not read here).
+        for mi in MenuItem.objects.filter(
+            stock_reason_id__in=reason_ids
+        ).only("id", "stock_reason_id", "name"):
+            reason_recipes_map[mi.stock_reason_id].append(mi)
+
+    # Ingredients are needed both for recipe menu items on the order
+    # and for recipes linked to a stock reason (RECIPE/MIXED
+    # consumption), so prefetch both sets.
+    ingredient_menu_item_ids = set(menu_item_ids)
+    for linked in reason_recipes_map.values():
+        ingredient_menu_item_ids.update(mi.id for mi in linked)
+
     ingredients_map = defaultdict(list)
-    if menu_item_ids:
+    if ingredient_menu_item_ids:
         for ing in (
             MenuItemIngredient.objects
-            .filter(menu_item_id__in=menu_item_ids)
+            .filter(menu_item_id__in=ingredient_menu_item_ids)
             .select_related("product")
         ):
             ingredients_map[ing.menu_item_id].append(ing)
@@ -414,6 +476,9 @@ def submit_order(
         for ingredients in ingredients_map.values():
             for ingredient in ingredients:
                 stock_product_ids.add(ingredient.product_id)
+        for rps in reason_products_map.values():
+            for rp in rps:
+                stock_product_ids.add(rp.product_id)
 
         if stock_product_ids:
             stock_rows = (
@@ -441,6 +506,7 @@ def submit_order(
 
     subtotal = Decimal("0.00")
     cogs     = Decimal("0.00")
+    sale_reason = get_system_reason(StockMovement.SALE)
 
     for order in orders:
         for item in order.items.all():
@@ -454,6 +520,15 @@ def submit_order(
                 if menu_item is not None else []
             )
 
+            # Reason stamp: a menu item may override the default SALE
+            # reason (e.g. COOKING for recipe items). Falls back to SALE
+            # when unset, inactive, or not valid for stock OUT.
+            reason_obj = sale_reason
+            if menu_item is not None and menu_item.stock_reason_id:
+                candidate = menu_item.stock_reason
+                if candidate.is_active and candidate.applies_to_out:
+                    reason_obj = candidate
+
             if ingredients:
                 # Recipe item: deduct each ingredient's base-unit quantity.
                 for ingredient in ingredients:
@@ -466,7 +541,7 @@ def submit_order(
                                 movement, _ = remove_stock(
                                     product=ingredient.product,
                                     quantity=ingredient.quantity * item.quantity,
-                                    reason=StockMovement.SALE,
+                                    reason=reason_obj,
                                     performed_by=performed_by,
                                     group_id=str(receipt.id),
                                     notes=(
@@ -503,6 +578,65 @@ def submit_order(
                 continue
 
             if item.product_id == 0:
+                # Manual menu item (no linked product, no recipe):
+                # consume whatever the stock reason says leaves the
+                # shelf (BOM and/or linked recipes per consumption_type).
+                if menu_item is None:
+                    continue
+                consumption_rows = _reason_consumption_rows(
+                    reason=reason_obj,
+                    reason_products_map=reason_products_map,
+                    reason_recipes_map=reason_recipes_map,
+                    ingredients_map=ingredients_map,
+                    menu_item_name=menu_item.name,
+                )
+                if not consumption_rows:
+                    continue
+
+                reason_cost = Decimal("0")
+                for product, qty_per_sale, note in consumption_rows:
+                    deducted = False
+                    if emit_stock:
+                        product_id = product.id
+                        available = remaining_stock.get(product_id, Decimal("0"))
+                        try:
+                            with transaction.atomic():
+                                movement, _ = remove_stock(
+                                    product=product,
+                                    quantity=qty_per_sale * item.quantity,
+                                    reason=reason_obj,
+                                    performed_by=performed_by,
+                                    group_id=str(receipt.id),
+                                    notes=note,
+                                    available_stock=available,
+                                )
+                                remaining_stock[product_id] = (
+                                    available - movement.quantity
+                                )
+                                deducted = True
+                        except ValidationError as exc:
+                            raise ValidationError(str(exc))
+                        except Exception as exc:
+                            raise ValidationError(
+                                f"Unexpected inventory error: {str(exc)}"
+                            )
+                    POSStockMovement.objects.create(
+                        receipt=receipt,
+                        product=product,
+                        quantity=qty_per_sale * item.quantity,
+                        deducted_from_inventory=deducted,
+                        notes=note,
+                        performed_by=performed_by,
+                        menu_item=menu_item,
+                        order_item=item,
+                    )
+                    if product.cost_per_unit is not None:
+                        reason_cost += (
+                            product.cost_per_unit
+                            * qty_per_sale
+                            * item.quantity
+                        )
+                cogs += reason_cost.quantize(TWO, rounding=ROUND_HALF_UP)
                 continue
 
             inventory_deducted = False
@@ -524,7 +658,7 @@ def submit_order(
                         movement, _ = remove_stock(
                             product=product,
                             quantity=item.quantity,
-                            reason=StockMovement.SALE,
+                            reason=reason_obj,
                             performed_by=performed_by,
                             group_id=str(receipt.id),
                             available_stock=available,
@@ -836,6 +970,7 @@ def create_menu_item(
     category: str = MenuItem.OTHER,
     is_pinned: bool = False,
     product_id: int | None = None,
+    stock_reason_id: int | None = None,
 ) -> MenuItem:
     """
     Creates a MenuItem. If product_id is given, links to that inventory
@@ -853,6 +988,8 @@ def create_menu_item(
     else:
         product = None
 
+    stock_reason = _resolve_stock_reason(stock_reason_id)
+
     item = MenuItem(
         name=name,
         emoji=emoji,
@@ -860,13 +997,30 @@ def create_menu_item(
         category=menu_category.key,
         is_pinned=is_pinned,
         product=product,
+        stock_reason=stock_reason,
     )
     item.full_clean()
     item.save()
 
     _sync_price_list_item(item)
+    if stock_reason is not None:
+        stock_reason.linked_menu_items.add(item)
 
     return item
+
+
+def _resolve_stock_reason(stock_reason_id: int | None) -> StockMovementReason | None:
+    """Resolve and validate a stock reason for menu-item deduction."""
+    if stock_reason_id is None:
+        return None
+    reason = StockMovementReason.objects.filter(pk=stock_reason_id).first()
+    if reason is None:
+        raise ValidationError("Stock movement reason not found.")
+    if not reason.is_active or not reason.applies_to_out:
+        raise ValidationError(
+            "Stock reason must be active and apply to stock OUT."
+        )
+    return reason
 
 
 def update_menu_item(
@@ -878,12 +1032,15 @@ def update_menu_item(
     category: str | None = None,
     is_pinned: bool | None = None,
     is_available: bool | None = None,
+    stock_reason_id: int | None = None,
+    clear_stock_reason: bool = False,
 ) -> MenuItem:
     """
     Updates a MenuItem. If price changes, syncs the new price into the
     default PriceListItem.
     """
     item = get_object_or_404(MenuItem, pk=item_id)
+    old_reason = item.stock_reason
 
     if category is not None:
         item.category = resolve_menu_category(category).key
@@ -894,10 +1051,21 @@ def update_menu_item(
     if is_pinned    is not None: item.is_pinned    = is_pinned
     if is_available is not None: item.is_available = is_available
 
+    if clear_stock_reason:
+        item.stock_reason = None
+    elif stock_reason_id is not None:
+        item.stock_reason = _resolve_stock_reason(stock_reason_id)
+
     item.full_clean()
     item.save()
 
     _sync_price_list_item(item)
+
+    # Keep the legacy linked_menu_items M2M in sync with the FK.
+    if old_reason is not None and old_reason != item.stock_reason:
+        old_reason.linked_menu_items.remove(item)
+    if item.stock_reason is not None:
+        item.stock_reason.linked_menu_items.add(item)
 
     return item
 

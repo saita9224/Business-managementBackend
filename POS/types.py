@@ -9,6 +9,7 @@ from strawberry.types import Info
 from asgiref.sync import sync_to_async
 
 from employees.types import EmployeeType
+from inventory.types import StockMovementReasonType
 
 from .models import (
     POSSession,
@@ -61,10 +62,17 @@ class MenuItemType:
     is_pinned:    bool
     category:     str
     product_id:   Optional[strawberry.ID]
+    stock_reason_id: Optional[strawberry.ID]
 
     @strawberry.field
     def has_inventory(self) -> bool:
         return self.product_id is not None
+
+    @strawberry.field
+    async def stock_reason(self, info: Info) -> Optional[StockMovementReasonType]:
+        if not self.stock_reason_id:
+            return None
+        return await sync_to_async(lambda: self.stock_reason)()
 
     @strawberry.field
     async def is_recipe(self, info: Info) -> bool:

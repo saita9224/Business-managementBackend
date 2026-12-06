@@ -53,6 +53,7 @@ def test_serialize_menu_item_matches_current_model_fields():
         emoji="T",
         price=50,
         product_id=None,
+        stock_reason_id=None,
         is_available=True,
         is_pinned=False,
         created_at=None,
@@ -64,6 +65,7 @@ def test_serialize_menu_item_matches_current_model_fields():
     assert data["category"] == "drinks"
     assert data["emoji"] == "T"
     assert data["product_id"] is None
+    assert data["stock_reason_id"] is None
     assert "category_id" not in data
     assert "image_url" not in data
 

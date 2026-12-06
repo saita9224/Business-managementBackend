@@ -6,7 +6,81 @@ from django.core.exceptions import ValidationError
 from django.test import SimpleTestCase
 
 from .models import Receipt
-from .services import add_menu_order_item, delete_draft_receipt
+from .services import (
+    _reason_consumption_rows,
+    add_menu_order_item,
+    delete_draft_receipt,
+)
+
+
+class ReasonConsumptionRowsTests(SimpleTestCase):
+    def _reason(self, consumption_type, rid=7):
+        return SimpleNamespace(id=rid, consumption_type=consumption_type)
+
+    def _maps(self):
+        product_a = SimpleNamespace(name="Chicken")
+        product_b = SimpleNamespace(name="Rice")
+        reason_products = {
+            7: [
+                SimpleNamespace(product=product_a, quantity=Decimal("0.2")),
+                SimpleNamespace(product=product_b, quantity=Decimal("0.1")),
+            ]
+        }
+        recipe = SimpleNamespace(id=42, name="Chicken Rice")
+        recipe_product = SimpleNamespace(name="Flour")
+        reason_recipes = {7: [recipe]}
+        ingredients = {
+            42: [
+                SimpleNamespace(product=recipe_product, quantity=Decimal("0.5")),
+            ]
+        }
+        return reason_products, reason_recipes, ingredients
+
+    def test_direct_consumption_uses_bom_only(self):
+        rp_map, rc_map, ing_map = self._maps()
+        rows = _reason_consumption_rows(
+            reason=self._reason("DIRECT"),
+            reason_products_map=rp_map,
+            reason_recipes_map=rc_map,
+            ingredients_map=ing_map,
+            menu_item_name="Special Platter",
+        )
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all("Reason BOM" in r[2] for r in rows))
+
+    def test_recipe_consumption_uses_linked_recipes_only(self):
+        rp_map, rc_map, ing_map = self._maps()
+        rows = _reason_consumption_rows(
+            reason=self._reason("RECIPE"),
+            reason_products_map=rp_map,
+            reason_recipes_map=rc_map,
+            ingredients_map=ing_map,
+            menu_item_name="Special Platter",
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][1], Decimal("0.5"))
+        self.assertIn("Reason recipe Chicken Rice", rows[0][2])
+
+    def test_mixed_consumption_uses_bom_and_recipes(self):
+        rp_map, rc_map, ing_map = self._maps()
+        rows = _reason_consumption_rows(
+            reason=self._reason("MIXED"),
+            reason_products_map=rp_map,
+            reason_recipes_map=rc_map,
+            ingredients_map=ing_map,
+            menu_item_name="Special Platter",
+        )
+        self.assertEqual(len(rows), 3)
+
+    def test_reason_without_sources_returns_no_rows(self):
+        rows = _reason_consumption_rows(
+            reason=self._reason("MIXED", rid=99),
+            reason_products_map={},
+            reason_recipes_map={},
+            ingredients_map={},
+            menu_item_name="Special Platter",
+        )
+        self.assertEqual(rows, [])
 
 
 class POSMenuOrderItemTests(SimpleTestCase):

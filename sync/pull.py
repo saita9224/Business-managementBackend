@@ -7,7 +7,12 @@ from typing import Dict, Any, Optional
 from django.db.models import Sum, Q, Value, DecimalField
 from django.db.models.functions import Coalesce
 
-from inventory.models import Product, Category, StockMovement
+from inventory.models import (
+    Product,
+    Category,
+    StockMovement,
+    StockMovementReason,
+)
 from POS.models import (
     Receipt,
     Order,
@@ -91,6 +96,7 @@ def serialize_menu_item(mi: MenuItem) -> Dict[str, Any]:
         "emoji": mi.emoji,
         "price": str(mi.price),
         "product_id": str(mi.product_id) if mi.product_id else None,
+        "stock_reason_id": str(mi.stock_reason_id) if mi.stock_reason_id else None,
         "is_available": mi.is_available,
         "is_pinned": mi.is_pinned,
         "created_at": _to_epoch_ms(mi.created_at),
@@ -171,6 +177,34 @@ def serialize_expense(e: ExpenseItem) -> Dict[str, Any]:
         "is_fully_paid": paid >= e.total_price,
         "supplier_name": e.supplier.name if e.supplier else "",
         "created_at": _to_epoch_ms(e.created_at),
+    }
+
+
+def serialize_stock_movement_reason(r: StockMovementReason) -> Dict[str, Any]:
+    return {
+        "id": str(r.id),
+        "code": r.code,
+        "name": r.name,
+        "applies_to_in": r.applies_to_in,
+        "applies_to_out": r.applies_to_out,
+        "requires_expense": r.requires_expense,
+        "is_sale_related": r.is_sale_related,
+        "requires_verification": r.requires_verification,
+        "verification_permission": r.verification_permission,
+        "category": r.category,
+        "consumption_type": r.consumption_type,
+        "sort_order": r.sort_order,
+        "is_system": r.is_system,
+        "is_active": r.is_active,
+        "reason_products": [
+            {
+                "product_id": str(rp.product_id),
+                "quantity": float(rp.quantity),
+            }
+            for rp in r.reason_products.all()
+        ],
+        "created_at": _to_epoch_ms(r.created_at),
+        "updated_at": _to_epoch_ms(r.updated_at),
     }
 
 
@@ -416,6 +450,7 @@ TABLE_PERMISSIONS = {
     "expenses":          "expenses.view",
     "expense_payments":  "expenses.view",
     "stock_movements":   "inventory.stock.view",
+    "stock_movement_reasons": "inventory.stock.view",
     "attendance_records": "hr.view_attendance",
     "leave_requests":     "hr.view_leave",
     "salary_records":     "hr.view_salary",
@@ -448,6 +483,11 @@ def _with_stock(qs):
 def _expenses_prefetch(qs):
     """Batch supplier + payments for serialize_expense."""
     return qs.select_related("supplier").prefetch_related("payments")
+
+
+def _reasons_prefetch(qs):
+    """Batch reason BOM rows for serialize_stock_movement_reason."""
+    return qs.prefetch_related("reason_products")
 
 
 def _user_permission_codes(user) -> set:
@@ -486,6 +526,7 @@ def extract_pull_changes(last_pulled_at: Optional[float], user=None) -> Dict[str
         "expenses": get_table_changes(ExpenseItem, serialize_expense, since_dt, has_updated_at=False, queryset_fn=_expenses_prefetch) if allowed("expenses") else dict(_EMPTY_CHANGES),
         "expense_payments": get_table_changes(ExpensePayment, serialize_expense_payment, since_dt, has_updated_at=False, created_field="paid_at") if allowed("expense_payments") else dict(_EMPTY_CHANGES),
         "stock_movements": get_table_changes(StockMovement, serialize_stock_movement, since_dt, has_updated_at=False) if allowed("stock_movements") else dict(_EMPTY_CHANGES),
+        "stock_movement_reasons": get_table_changes(StockMovementReason, serialize_stock_movement_reason, since_dt, has_updated_at=True, queryset_fn=_reasons_prefetch) if allowed("stock_movement_reasons") else dict(_EMPTY_CHANGES),
         "attendance_records": get_table_changes(AttendanceRecord, serialize_attendance_record, since_dt, has_updated_at=True) if allowed("attendance_records") else dict(_EMPTY_CHANGES),
         "leave_requests": get_table_changes(LeaveRequest, serialize_leave_request, since_dt, has_updated_at=True) if allowed("leave_requests") else dict(_EMPTY_CHANGES),
         "salary_records": get_table_changes(SalaryRecord, serialize_salary_record, since_dt, has_updated_at=True) if allowed("salary_records") else dict(_EMPTY_CHANGES),
