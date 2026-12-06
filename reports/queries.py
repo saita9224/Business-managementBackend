@@ -387,7 +387,13 @@ class ReportQuery:
                     period_adj=Coalesce(
                         Sum(
                             "quantity",
-                            filter=Q(reason_code=StockMovement.ADJUSTMENT),
+                            filter=(
+                                Q(reason__category="ADJUSTMENT")
+                                | Q(
+                                    reason__isnull=True,
+                                    reason_code=StockMovement.ADJUSTMENT,
+                                )
+                            ),
                         ),
                         ZERO, output_field=DecimalField()
                     ),
