@@ -206,14 +206,25 @@ def create_expense_item(
     # 👇 Check if item_name matches an existing inventory product
     matched_product = match_product_by_name(cleaned_item)
     if action in {"ADD_EXISTING", "CREATE_PRODUCT"}:
-        from inventory.services import to_base_units, get_system_reason
-        
+        from inventory.services import (
+            to_base_units,
+            get_system_reason,
+            apply_purchase_cost,
+        )
+
         # Get PURCHASE reason
         purchase_reason = get_system_reason(StockMovement.PURCHASE)
-        
+
+        base_quantity = to_base_units(product, quantity, packaging)
+        apply_purchase_cost(
+            product=product,
+            base_quantity=base_quantity,
+            total_cost=expense.total_price,
+        )
+
         StockMovement.objects.create(
             product=product,
-            quantity=to_base_units(product, quantity, packaging),
+            quantity=base_quantity,
             movement_type=StockMovement.IN,
             reason=purchase_reason,
             reason_code=purchase_reason.code,

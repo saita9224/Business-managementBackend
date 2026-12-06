@@ -501,14 +501,22 @@ def handle_create_product_with_stock(user, payload, client_id):
     if product.movements.filter(expense_item=expense, reason_code="PURCHASE").exists():
         return False, {"product_id": product.id}
     from inventory.models import StockMovement
-    from inventory.services import to_base_units, get_system_reason
-    
+    from inventory.services import to_base_units, get_system_reason, apply_purchase_cost
+    from decimal import Decimal
+
     # Get PURCHASE reason
     purchase_reason = get_system_reason("PURCHASE")
-    
+
+    base_quantity = to_base_units(product, payload.get("quantity"), payload.get("packaging"))
+    apply_purchase_cost(
+        product=product,
+        base_quantity=base_quantity,
+        total_cost=expense.unit_price * Decimal(str(payload.get("quantity") or 0)),
+    )
+
     StockMovement.objects.create(
         product=product,
-        quantity=to_base_units(product, payload.get("quantity"), payload.get("packaging")),
+        quantity=base_quantity,
         movement_type="IN",
         reason=purchase_reason,
         reason_code=purchase_reason.code,
