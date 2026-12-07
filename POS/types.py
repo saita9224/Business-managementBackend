@@ -302,6 +302,7 @@ class CashMovementType:
     notes: str
     occurred_at: datetime
     created_at: datetime
+    is_backdated: bool = False
     pos_session_id: Optional[strawberry.ID]
     recorded_by_id: Optional[strawberry.ID]
     receipt_id: Optional[strawberry.ID]

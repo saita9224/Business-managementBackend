@@ -1,7 +1,7 @@
 # POS Mutations
 
 from typing import List, Optional
-from datetime import date
+from datetime import date, datetime
 
 import strawberry
 from strawberry.types import Info
@@ -166,6 +166,7 @@ class CashMovementInput:
     pos_session_id: Optional[strawberry.ID] = None
     reference:      Optional[str] = None
     notes:          str = ""
+    occurred_at:    Optional[datetime] = None
     client_id:      Optional[str] = None
 
 
@@ -662,6 +663,7 @@ class POSMutation:
                     pos_session=pos_session,
                     reference=input.reference,
                     notes=input.notes,
+                    occurred_at=input.occurred_at,
                     client_id=input.client_id,
                 )
                 return movement

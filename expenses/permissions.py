@@ -13,6 +13,7 @@ PERMISSIONS = {
     "expenses.pay",
     "expenses.view_payments",
     "expenses.manage_suppliers",
+    "expenses.backdate",
 }
 
 PERMISSION_META = {
@@ -22,5 +23,6 @@ PERMISSION_META = {
     "expenses.delete":           ("Delete Expenses",     "Can delete expense records"),
     "expenses.pay":              ("Pay Expenses",        "Can record payments against expense balances"),
     "expenses.view_payments":    ("View Payments",       "Can view expense payment history"),
+    "expenses.backdate":         ("Backdate Expenses",   "Can record expenses and payments with a past business date"),
     "expenses.manage_suppliers": ("Manage Suppliers",    "Can add and manage supplier records"),
 }

@@ -151,6 +151,7 @@ class ExpenseMutation:
                     initial_payment_pos_session=pos_session,
                     performed_by=info.context.user,
                     packaging=data.packaging,
+                    expense_date=data.expense_date,
                 )
 
             result = await sync_to_async(run_create_expense)()
@@ -210,6 +211,7 @@ class ExpenseMutation:
                     method=data.method,
                     reference=data.reference,
                     pos_session=pos_session,
+                    paid_at=data.paid_at,
                 )
 
             result = await sync_to_async(run_pay)()

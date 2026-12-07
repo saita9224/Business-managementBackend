@@ -178,6 +178,8 @@ def serialize_expense(e: ExpenseItem) -> Dict[str, Any]:
         "balance": str(e.total_price - paid),
         "is_fully_paid": paid >= e.total_price,
         "supplier_name": e.supplier.name if e.supplier else "",
+        "expense_date": e.expense_date.isoformat(),
+        "is_backdated": e.is_backdated,
         "created_at": _to_epoch_ms(e.created_at),
     }
 
@@ -219,6 +221,8 @@ def serialize_stock_movement(sm: StockMovement) -> Dict[str, Any]:
         "movement_type": sm.movement_type,
         "reason": sm.reason_code,
         "notes": sm.notes,
+        "occurred_at": _to_epoch_ms(sm.occurred_at),
+        "is_backdated": sm.is_backdated,
         "created_at": _to_epoch_ms(sm.created_at),
     }
 
@@ -234,6 +238,7 @@ def serialize_expense_payment(ep: ExpensePayment) -> Dict[str, Any]:
         "paid_by_id": str(ep.paid_by_id) if ep.paid_by_id else None,
         "pos_session_id": str(ep.pos_session_id) if ep.pos_session_id else None,
         "paid_at": _to_epoch_ms(ep.paid_at),
+        "is_backdated": ep.is_backdated,
     }
 
 
@@ -283,6 +288,7 @@ def serialize_cash_movement(cm: CashMovement) -> Dict[str, Any]:
         "expense_payment_id": str(cm.expense_payment_id) if cm.expense_payment_id else None,
         "salary_payment_id": str(cm.salary_payment_id) if cm.salary_payment_id else None,
         "occurred_at": _to_epoch_ms(cm.occurred_at),
+        "is_backdated": cm.is_backdated,
         "created_at": _to_epoch_ms(cm.created_at),
     }
 

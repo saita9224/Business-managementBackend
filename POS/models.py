@@ -482,6 +482,8 @@ class CashMovement(models.Model):
     notes       = models.TextField(blank=True, default="")
     occurred_at = models.DateTimeField(default=timezone.now)
     created_at  = models.DateTimeField(auto_now_add=True)
+    # True when occurred_at falls on a past business date (backfilled entry)
+    is_backdated = models.BooleanField(default=False)
 
     receipt = models.ForeignKey(
         Receipt,

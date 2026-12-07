@@ -8,6 +8,7 @@
 # that a brief copy window is acceptable.
 
 /home/collins/logs/gunicorn/*.log {
+    su collins collins
     daily
     rotate 14
     missingok

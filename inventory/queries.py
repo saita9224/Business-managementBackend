@@ -198,7 +198,7 @@ class InventoryQuery:
             qs = (
                 StockMovement.objects
                 .select_related("product", "expense_item", "performed_by", "reason")
-                .order_by("-created_at")
+                .order_by("-occurred_at")
             )
             if product_id:
                 qs = qs.filter(product_id=product_id)

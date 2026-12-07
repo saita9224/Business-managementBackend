@@ -24,6 +24,7 @@ PERMISSIONS = {
     "pos.emit_stock",
     "pos.manage_menu",
     "pos.cash_movement",
+    "pos.backdate",
 }
 
 PERMISSION_META = {
@@ -44,5 +45,6 @@ PERMISSION_META = {
     "pos.refund_order":   ("Refund Orders",        "Can issue refunds on paid or credit receipts"),
     "pos.emit_stock":     ("Auto Deduct Stock",    "Can trigger automatic inventory deduction on sale"),
     "pos.manage_menu":    ("Manage Menu",          "Can add, edit, and remove items from the POS menu"),
+    "pos.backdate":       ("Backdate POS Records",  "Can record cash movements and payments with a past business date"),
     "pos.cash_movement":  ("Cash Movements",       "Can record cash-ins and cash-outs (petty cash, owner draws, safe drops)"),
 }

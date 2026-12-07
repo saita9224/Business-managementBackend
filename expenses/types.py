@@ -1,7 +1,7 @@
 # expenses/types.py
 
 import strawberry
-from datetime import datetime
+from datetime import datetime, date
 from typing import Optional, List
 from decimal import Decimal
 
@@ -32,6 +32,7 @@ class ExpensePaymentType:
     expense_id: int
     amount: Decimal
     paid_at: datetime
+    is_backdated: bool = False
     method: Optional[str] = None
     reference: Optional[str] = None
     paid_by_id: Optional[int] = None
@@ -72,6 +73,8 @@ class ExpenseItemType:
     total_price: Decimal
 
     payment_group_id: str
+    expense_date: date
+    is_backdated: bool = False
     created_at: datetime
 
     @strawberry.field
@@ -193,6 +196,7 @@ class ExpenseInput:
     initial_payment_pos_session_id: Optional[int] = None
     product_client_id: Optional[str] = None
     packaging: Optional[str] = None
+    expense_date: Optional[date] = None
 
 
 @strawberry.input
@@ -203,3 +207,4 @@ class PayBalanceInput:
     method: Optional[str] = None
     reference: Optional[str] = None
     pos_session_id: Optional[int] = None
+    paid_at: Optional[datetime] = None

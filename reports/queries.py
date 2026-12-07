@@ -250,8 +250,8 @@ class ReportQuery:
 
             start_dt, end_dt = _datetime_range(start_date, end_date)
             expense_qs = ExpenseItem.objects.filter(
-                created_at__gte=start_dt,
-                created_at__lt=end_dt,
+                expense_date__gte=start_date,
+                expense_date__lte=end_date,
             )
 
             total_agg = expense_qs.aggregate(
@@ -276,8 +276,7 @@ class ReportQuery:
 
             daily_rows = (
                 expense_qs
-                .annotate(day=TruncDate("created_at"))
-                .values("day")
+                .values("expense_date")
                 .annotate(
                     total_spent=Coalesce(
                         Sum("total_price"), ZERO,
@@ -285,12 +284,12 @@ class ReportQuery:
                     ),
                     item_count=Count("id"),
                 )
-                .order_by("day")
+                .order_by("expense_date")
             )
 
             daily_breakdown = [
                 ExpenseDailyBreakdownType(
-                    date=row["day"],
+                    date=row["expense_date"],
                     total_spent=_dec(row["total_spent"]),
                     item_count=row["item_count"],
                 )
@@ -371,8 +370,8 @@ class ReportQuery:
             period_movements = (
                 StockMovement.objects
                 .filter(
-                    created_at__gte=start_dt,
-                    created_at__lt=end_dt,
+                    occurred_at__gte=start_dt,
+                    occurred_at__lt=end_dt,
                 )
                 .values("product_id")
                 .annotate(
@@ -412,8 +411,8 @@ class ReportQuery:
                 StockMovement.objects
                 .filter(
                     movement_type=StockMovement.OUT,
-                    created_at__gte=usage_start,
-                    created_at__lt=end_dt,
+                    occurred_at__gte=usage_start,
+                    occurred_at__lt=end_dt,
                 )
                 .values("product_id")
                 .annotate(

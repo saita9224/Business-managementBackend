@@ -116,6 +116,8 @@ class StockMovementType:
     group_id:      Optional[str]
     notes:         Optional[str]
     created_at:    datetime
+    occurred_at:   datetime
+    is_backdated:  bool = False
 
     expense_item_id: Optional[strawberry.ID]
     performed_by:    Optional[EmployeeType]

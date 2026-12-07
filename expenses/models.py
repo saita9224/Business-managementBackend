@@ -84,6 +84,11 @@ class ExpenseItem(models.Model):
         db_index=True
     )
 
+    # Business date — when the expense was actually incurred.
+    # Backdatable within MAX_BACKDATE_DAYS; created_at stays the audit time.
+    expense_date = models.DateField(default=timezone.localdate)
+    is_backdated = models.BooleanField(default=False)
+
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -219,6 +224,8 @@ class ExpensePayment(models.Model):
     paid_at = models.DateTimeField(
         default=timezone.now
     )
+    # True when paid_at falls on a past business date (backfilled entry)
+    is_backdated = models.BooleanField(default=False)
 
     class Meta:
         ordering = ["-paid_at"]

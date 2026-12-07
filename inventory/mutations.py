@@ -1,6 +1,7 @@
 # inventory/mutations.py
 
 from decimal import Decimal
+from datetime import datetime
 from typing import Optional, List
 
 import strawberry
@@ -95,6 +96,7 @@ class AddStockInput:
     group_id:           Optional[str] = None
     client_id:          Optional[str] = None
     packaging:          Optional[str] = None
+    occurred_at:        Optional[datetime] = None
 
 
 @strawberry.input
@@ -105,6 +107,7 @@ class RemoveStockInput:
     notes:      Optional[str] = None
     client_id:  Optional[str] = None
     packaging:  Optional[str] = None
+    occurred_at: Optional[datetime] = None
 
 
 @strawberry.input
@@ -458,6 +461,7 @@ class InventoryMutation:
                 performed_by=employee,
                 client_id=input.client_id,
                 packaging=input.packaging,
+                occurred_at=input.occurred_at,
             )
             return movement
         except Exception as e:
@@ -490,6 +494,7 @@ class InventoryMutation:
                 performed_by=employee,
                 client_id=input.client_id,
                 packaging=input.packaging,
+                occurred_at=input.occurred_at,
             )
             return movement
         except Exception as e:

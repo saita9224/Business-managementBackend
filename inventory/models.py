@@ -434,13 +434,18 @@ class StockMovement(models.Model):
 
     notes      = models.TextField(blank=True, null=True)
     created_at = models.DateTimeField(default=timezone.now)
+    # Business timestamp — when the movement actually happened.
+    # Backdatable within MAX_BACKDATE_DAYS; created_at stays the audit time.
+    occurred_at   = models.DateTimeField(default=timezone.now)
+    is_backdated  = models.BooleanField(default=False)
 
     class Meta:
-        ordering = ["-created_at"]
+        ordering = ["-occurred_at"]
         indexes = [
             models.Index(fields=["product", "movement_type"]),
             models.Index(fields=["reason"]),
             models.Index(fields=["created_at"]),
+            models.Index(fields=["occurred_at"]),
             models.Index(fields=["group_id"]),
             models.Index(fields=["reason_code"]),  # For backward compatibility queries
         ]

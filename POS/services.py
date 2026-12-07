@@ -1325,6 +1325,14 @@ def record_cash_movement(
     if amount_dec <= 0:
         raise ValidationError("Cash movement amount must be greater than zero.")
 
+    from backend.backdating import validate_business_datetime
+    occurred_dt, is_backdated = validate_business_datetime(
+        occurred_at,
+        field_name="occurred_at",
+        user=recorded_by,
+        permission_code="pos.backdate",
+    )
+
     movement = CashMovement(
         client_id=client_id,
         pos_session=pos_session,
@@ -1335,7 +1343,8 @@ def record_cash_movement(
         method=method,
         reference=(reference or "").strip() or None,
         notes=notes or "",
-        occurred_at=occurred_at or timezone.now(),
+        occurred_at=occurred_dt or timezone.now(),
+        is_backdated=is_backdated,
         receipt=receipt,
         expense_payment=expense_payment,
         salary_payment=salary_payment,

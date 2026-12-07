@@ -376,6 +376,10 @@ def handle_create_expense(
         initial_payment_pos_session=initial_pos_session,
         performed_by=user,
         packaging=payload.get("packaging"),
+        expense_date=(
+            payload.get("expense_date")
+            or payload.get("expenseDate")
+        ),
     )
 
     expense = result["expense"]
@@ -407,6 +411,14 @@ def handle_pay_balance(
     if session_ref and not pos_session:
         raise ValidationError(f"POS session {session_ref} not found")
 
+    occurred_raw = payload.get("paid_at") or payload.get("paidAt")
+    paid_at = None
+    if isinstance(occurred_raw, str) and occurred_raw:
+        paid_at = datetime.fromisoformat(occurred_raw.replace("Z", "+00:00"))
+    elif isinstance(occurred_raw, (int, float)) and occurred_raw:
+        ts_seconds = occurred_raw / 1000.0 if occurred_raw > 1e11 else occurred_raw
+        paid_at = datetime.fromtimestamp(ts_seconds, tz=timezone.utc)
+
     result = svc_record_payment(
         expense_id=expense.id,
         amount=amount,
@@ -415,6 +427,7 @@ def handle_pay_balance(
         method=payload.get("method"),
         reference=payload.get("reference"),
         pos_session=pos_session,
+        paid_at=paid_at,
     )
     payment = result["payment"]
     return result["created"], {
@@ -443,6 +456,14 @@ def handle_add_stock(
     except Product.DoesNotExist:
         raise ValidationError(f"Product with ID {product_id} not found")
 
+    occurred_raw = payload.get("occurred_at") or payload.get("occurredAt")
+    occurred_at = None
+    if isinstance(occurred_raw, str) and occurred_raw:
+        occurred_at = datetime.fromisoformat(occurred_raw.replace("Z", "+00:00"))
+    elif isinstance(occurred_raw, (int, float)) and occurred_raw:
+        ts_seconds = occurred_raw / 1000.0 if occurred_raw > 1e11 else occurred_raw
+        occurred_at = datetime.fromtimestamp(ts_seconds, tz=timezone.utc)
+
     movement, created = svc_add_stock(
         product=product,
         quantity=float(quantity),
@@ -454,6 +475,7 @@ def handle_add_stock(
         notes=payload.get("notes"),
         client_id=client_id,
         packaging=payload.get("packaging"),
+        occurred_at=occurred_at,
     )
 
     return created, {
@@ -479,6 +501,14 @@ def handle_remove_stock(
     except Product.DoesNotExist:
         raise ValidationError(f"Product with ID {product_id} not found")
 
+    occurred_raw = payload.get("occurred_at") or payload.get("occurredAt")
+    occurred_at = None
+    if isinstance(occurred_raw, str) and occurred_raw:
+        occurred_at = datetime.fromisoformat(occurred_raw.replace("Z", "+00:00"))
+    elif isinstance(occurred_raw, (int, float)) and occurred_raw:
+        ts_seconds = occurred_raw / 1000.0 if occurred_raw > 1e11 else occurred_raw
+        occurred_at = datetime.fromtimestamp(ts_seconds, tz=timezone.utc)
+
     movement, created = svc_remove_stock(
         product=product,
         quantity=float(quantity),
@@ -488,6 +518,7 @@ def handle_remove_stock(
         notes=payload.get("notes"),
         client_id=client_id,
         packaging=payload.get("packaging"),
+        occurred_at=occurred_at,
     )
 
     return created, {

@@ -1,10 +1,12 @@
 # expenses/services.py
 
 from decimal import Decimal, ROUND_HALF_UP
+from datetime import datetime, time
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.db.models import Sum
+from django.utils import timezone
 
 from .models import Supplier, ExpenseItem, ExpensePayment
 from .utils import to_decimal
@@ -116,6 +118,7 @@ def create_expense_item(
     initial_payment_pos_session=None,
     performed_by=None,
     packaging: str | None = None,
+    expense_date=None,
 ) -> dict:
     """
     Create an expense item.
@@ -181,6 +184,14 @@ def create_expense_item(
         rounding=ROUND_HALF_UP,
     )
 
+    from backend.backdating import validate_business_date
+    expense_d, expense_backdated = validate_business_date(
+        expense_date,
+        field_name="expense_date",
+        user=performed_by,
+        permission_code="expenses.backdate",
+    )
+
     expense = ExpenseItem(
         supplier=supplier,
         related_product=product,
@@ -189,11 +200,21 @@ def create_expense_item(
         unit_price=unit_price,
         total_price=total_price,
         client_id=client_id,
+        expense_date=expense_d or timezone.localdate(),
+        is_backdated=expense_backdated,
     )
     expense.full_clean()
     expense.save()
 
     if initial_payment is not None and to_decimal(initial_payment, "amount_paid") > 0:
+        # Initial payment inherits the expense's business date (start of day)
+        # so cash reports file it under the same period as the expense.
+        initial_paid_at = None
+        if expense_d is not None:
+            initial_paid_at = timezone.make_aware(
+                datetime.combine(expense_d, time.min),
+                timezone.get_current_timezone(),
+            )
         record_payment(
             expense_id=expense.id,
             amount=initial_payment,
@@ -201,6 +222,7 @@ def create_expense_item(
             method=initial_payment_method,
             reference=initial_payment_reference,
             pos_session=initial_payment_pos_session,
+            paid_at=initial_paid_at,
         )
 
     # 👇 Check if item_name matches an existing inventory product
@@ -231,6 +253,11 @@ def create_expense_item(
             expense_item=expense,
             funded_by_business=True,
             performed_by=performed_by,
+            occurred_at=timezone.make_aware(
+                datetime.combine(expense.expense_date, time.min),
+                timezone.get_current_timezone(),
+            ),
+            is_backdated=expense.is_backdated,
         )
         matched_product = product
 
@@ -255,6 +282,7 @@ def record_payment(
     method: str | None = None,
     reference: str | None = None,
     pos_session=None,
+    paid_at=None,
 ) -> dict:
     if client_id:
         existing = (
@@ -298,6 +326,14 @@ def record_payment(
     except ExpenseItem.DoesNotExist:
         raise ValidationError("Expense not found.")
 
+    from backend.backdating import validate_business_datetime
+    paid_dt, payment_backdated = validate_business_datetime(
+        paid_at,
+        field_name="paid_at",
+        user=paid_by,
+        permission_code="expenses.backdate",
+    )
+
     payment = ExpensePayment(
         expense=expense,
         amount=amount,
@@ -306,6 +342,8 @@ def record_payment(
         method=normalized_method,
         reference=(reference or "").strip() or None,
         pos_session=pos_session,
+        paid_at=paid_dt or timezone.now(),
+        is_backdated=payment_backdated,
     )
     payment.full_clean()
     payment.save()
@@ -322,6 +360,7 @@ def record_payment(
             reference=payment.reference,
             notes=f"Supplier/expense payment: {expense.item_name}",
             occurred_at=payment.paid_at,
+            is_backdated=payment.is_backdated,
             expense_payment=payment,
         )
 

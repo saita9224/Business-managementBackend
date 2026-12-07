@@ -19,6 +19,7 @@ PERMISSIONS = {
     "inventory.stock.view_discrepancy",
     "inventory.stock.manage_reasons",
     "inventory.stock.verify_movements",
+    "inventory.backdate",
 }
 
 PERMISSION_META = {
@@ -34,5 +35,6 @@ PERMISSION_META = {
     "inventory.stock.reconcile":        ("Reconcile Stock",         "Can perform physical stock counts"),
     "inventory.stock.view_discrepancy": ("View Discrepancies",      "Can view stock discrepancy reports"),
     "inventory.stock.manage_reasons":   ("Manage Stock Reasons",    "Can create, update, and delete stock movement reasons"),
+    "inventory.backdate":               ("Backdate Stock Records",  "Can record stock movements with a past business date"),
     "inventory.stock.verify_movements": ("Verify Stock Movements",  "Can verify stock movements that require approval"),
 }

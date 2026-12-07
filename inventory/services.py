@@ -1,6 +1,7 @@
 # inventory/services.py
 
 from decimal import Decimal
+from datetime import datetime, time
 
 from django.db import transaction
 from django.db.models import Sum, Q, DecimalField
@@ -217,6 +218,7 @@ def add_stock(
     notes:              str | None = None,
     client_id:          str | None = None,
     packaging:          str | None = None,
+    occurred_at=None,
 ) -> tuple[StockMovement, bool]:
 
     if client_id:
@@ -265,6 +267,14 @@ def add_stock(
             total_cost=expense_item.unit_price * Decimal(str(quantity)),
         )
 
+    from backend.backdating import validate_business_datetime
+    occurred_dt, is_backdated = validate_business_datetime(
+        occurred_at,
+        field_name="occurred_at",
+        user=performed_by,
+        permission_code="inventory.backdate",
+    )
+
     movement = StockMovement.objects.create(
         product=product,
         quantity=base_quantity,
@@ -277,6 +287,8 @@ def add_stock(
         group_id=group_id,
         notes=notes,
         client_id=client_id,
+        occurred_at=occurred_dt or timezone.now(),
+        is_backdated=is_backdated,
     )
     return movement, True
 
@@ -297,6 +309,7 @@ def remove_stock(
     client_id:    str | None = None,
     packaging:    str | None = None,
     available_stock=None,
+    occurred_at=None,
 ) -> tuple[StockMovement, bool]:
 
     if client_id:
@@ -323,6 +336,14 @@ def remove_stock(
             f"Insufficient stock. Available: {available_stock}"
         )
 
+    from backend.backdating import validate_business_datetime
+    occurred_dt, is_backdated = validate_business_datetime(
+        occurred_at,
+        field_name="occurred_at",
+        user=performed_by,
+        permission_code="inventory.backdate",
+    )
+
     movement = StockMovement.objects.create(
         product=product,
         quantity=base_quantity,
@@ -333,6 +354,8 @@ def remove_stock(
         group_id=group_id,
         notes=notes,
         client_id=client_id,
+        occurred_at=occurred_dt or timezone.now(),
+        is_backdated=is_backdated,
     )
     return movement, True
 
@@ -394,6 +417,11 @@ def add_stock_from_expense(
         performed_by=performed_by,
         client_id=client_id,
         notes=f"Stock added from expense #{expense_item_id}",
+        occurred_at=timezone.make_aware(
+            datetime.combine(expense_item.expense_date, time.min),
+            timezone.get_current_timezone(),
+        ),
+        is_backdated=expense_item.is_backdated,
     )
 
 
