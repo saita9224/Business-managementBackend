@@ -7,6 +7,7 @@ from .handlers import (
     handle_add_order_item,
     handle_add_menu_order_item,
     handle_submit_order,
+    handle_submit_pos_order,
     handle_accept_payment,
     handle_create_expense,
     handle_pay_balance,
@@ -49,6 +50,10 @@ SYNC_MUTATION_REGISTRY = {
     SyncMutationTypeEnum.SUBMIT_ORDER: {
         "permission": "pos.create_order",
         "handler": handle_submit_order,
+    },
+    SyncMutationTypeEnum.SUBMIT_POS_ORDER: {
+        "permission": "pos.create_order",
+        "handler": handle_submit_pos_order,
     },
     SyncMutationTypeEnum.ACCEPT_PAYMENT: {
         "permission": "pos.accept_payment",

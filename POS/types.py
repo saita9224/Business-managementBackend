@@ -210,6 +210,7 @@ class OrderItemType:
     price_overridden: bool
     price_override_reason: Optional[str]
     line_total: Decimal
+    menu_item_id: Optional[strawberry.ID]
 
     @strawberry.field
     def client_id(self) -> Optional[str]:

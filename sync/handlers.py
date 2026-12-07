@@ -14,6 +14,7 @@ from POS.services import (
     add_order_item as svc_add_order_item,
     add_menu_order_item as svc_add_menu_order_item,
     submit_order as svc_submit_order,
+    submit_pos_order as svc_submit_pos_order,
     recall_order as svc_recall_order,
     accept_payment as svc_accept_payment,
     create_credit_account as svc_create_credit_account,
@@ -218,6 +219,73 @@ def handle_submit_order(
         "receipt_id": updated_receipt.id,
         "status": updated_receipt.status,
         "total": str(updated_receipt.total),
+    }
+
+def handle_submit_pos_order(
+    user: Employee, payload: Dict[str, Any], client_id: str
+) -> Tuple[bool, Dict[str, Any]]:
+    """
+    Atomic offline POS submission: receipt + order + items + submit in one
+    transaction. The sync item's client_id is used as the receipt client_id
+    so retries are idempotent.
+    """
+    raw_items = payload.get("items") or []
+    if not raw_items:
+        raise ValidationError("items is required in payload")
+
+    session = None
+    receipt = None
+    receipt_ref = payload.get("receipt_id") or payload.get("receiptId")
+    if receipt_ref:
+        receipt = _resolve(Receipt, receipt_ref)
+        if not receipt:
+            raise ValidationError(f"Receipt {receipt_ref} not found")
+    else:
+        session_ref = payload.get("session_id") or payload.get("sessionId")
+        if not session_ref:
+            raise ValidationError("session_id is required in payload")
+        session = _resolve(POSSession, session_ref)
+        if not session or not session.is_active:
+            raise ValidationError(f"Active session with ID {session_ref} not found")
+
+    already_exists = Receipt.objects.filter(client_id=client_id).exists()
+
+    items = []
+    for entry in raw_items:
+        items.append({
+            "product_id": entry.get("product_id") or entry.get("productId"),
+            "menu_item_id": entry.get("menu_item_id") or entry.get("menuItemId"),
+            "quantity": entry.get("quantity", 1),
+            "final_price": entry.get("final_price", entry.get("finalPrice")),
+            "price_override_reason": (
+                entry.get("price_override_reason")
+                or entry.get("priceOverrideReason")
+            ),
+            "client_id": entry.get("client_id") or entry.get("clientId"),
+        })
+
+    result = svc_submit_pos_order(
+        session=session,
+        receipt=receipt,
+        created_by=user,
+        items=items,
+        discount=payload.get("discount", 0),
+        table_note=payload.get("table_note") or payload.get("tableNote") or "",
+        client_id=client_id,
+        order_client_id=(
+            payload.get("order_client_id") or payload.get("orderClientId")
+        ),
+    )
+
+    return not already_exists, {
+        "receipt_id": result.id,
+        "receipt_number": result.receipt_number,
+        "status": result.status,
+        "subtotal": str(result.subtotal),
+        "total": str(result.total),
+        "submitted_at": (
+            result.submitted_at.isoformat() if result.submitted_at else None
+        ),
     }
 
 
