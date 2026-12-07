@@ -21,6 +21,7 @@ from .services import (
     add_order_item          as svc_add_order_item,
     add_menu_order_item     as svc_add_menu_order_item,
     submit_order            as svc_submit_order,
+    submit_pos_order        as svc_submit_pos_order,
     recall_order            as svc_recall_order,
     accept_payment          as svc_accept_payment,
     create_credit_account   as svc_create_credit,
@@ -100,6 +101,27 @@ class AddMenuOrderItemInput:
     menu_item_id: strawberry.ID
     quantity:     float
     client_id:    Optional[str] = None
+
+
+@strawberry.input
+class SubmitPosOrderItemInput:
+    quantity:              float
+    product_id:            Optional[strawberry.ID] = None
+    menu_item_id:          Optional[strawberry.ID] = None
+    final_price:           Optional[float] = None
+    price_override_reason: Optional[str] = None
+    client_id:             Optional[str] = None
+
+
+@strawberry.input
+class SubmitPosOrderInput:
+    items:            list[SubmitPosOrderItemInput]
+    session_id:       Optional[strawberry.ID] = None
+    receipt_id:       Optional[strawberry.ID] = None
+    discount:         float = 0.0
+    table_note:       str   = ""
+    client_id:        Optional[str] = None
+    order_client_id:  Optional[str] = None
 
 
 @strawberry.input
@@ -361,6 +383,56 @@ class POSMutation:
             return await sync_to_async(_fetch_receipt)(result.id)
         except Receipt.DoesNotExist:
             raise GraphQLError("Receipt not found.")
+        except Exception as e:
+            raise GraphQLError(str(e))
+
+    # ── ATOMIC SUBMIT ────────────────────────────────────
+
+    @strawberry.mutation
+    @permission_required("pos.create_order")
+    async def submit_pos_order(
+        self, info: Info, input: SubmitPosOrderInput
+    ) -> ReceiptType:
+        user = info.context.user
+        try:
+            session = None
+            receipt = None
+            if input.receipt_id is not None:
+                receipt = await sync_to_async(_fetch_receipt)(int(input.receipt_id))
+            elif input.session_id is not None:
+                session = await sync_to_async(
+                    POSSession.objects.select_related("employee").get
+                )(pk=int(input.session_id), is_active=True)
+            else:
+                raise GraphQLError("Either session_id or receipt_id is required.")
+
+            result = await sync_to_async(svc_submit_pos_order)(
+                session=session,
+                receipt=receipt,
+                created_by=user,
+                items=[
+                    {
+                        "product_id":           i.product_id,
+                        "menu_item_id":         i.menu_item_id,
+                        "quantity":             i.quantity,
+                        "final_price":          i.final_price,
+                        "price_override_reason": i.price_override_reason,
+                        "client_id":            i.client_id,
+                    }
+                    for i in input.items
+                ],
+                discount=input.discount,
+                table_note=input.table_note,
+                client_id=input.client_id,
+                order_client_id=input.order_client_id,
+            )
+            return await sync_to_async(_fetch_receipt)(result.id)
+        except POSSession.DoesNotExist:
+            raise GraphQLError("Active session not found.")
+        except Receipt.DoesNotExist:
+            raise GraphQLError("Receipt not found.")
+        except GraphQLError:
+            raise
         except Exception as e:
             raise GraphQLError(str(e))
 

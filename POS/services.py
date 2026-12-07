@@ -318,6 +318,8 @@ def add_menu_order_item(
     menu_item: MenuItem,
     quantity: float,
     sold_by: Employee,
+    final_price: Decimal | float | str | None = None,
+    price_override_reason: str | None = None,
     client_id: str | None = None,
 ) -> OrderItem:
     if client_id:
@@ -328,11 +330,19 @@ def add_menu_order_item(
     if quantity <= 0:
         raise ValidationError("Quantity must be greater than zero.")
 
-    price_list  = _get_or_create_default_price_list()
-    final_price = menu_item.price.quantize(TWO, rounding=ROUND_HALF_UP)
-    qty         = Decimal(str(quantity)).quantize(TWO, rounding=ROUND_HALF_UP)
-    line_total  = (final_price * qty).quantize(TWO, rounding=ROUND_HALF_UP)
-    product_id  = menu_item.product_id or 0
+    price_list     = _get_or_create_default_price_list()
+    listed_price   = menu_item.price.quantize(TWO, rounding=ROUND_HALF_UP)
+    if final_price is None:
+        final_price = listed_price
+    else:
+        final_price = Decimal(str(final_price)).quantize(TWO, rounding=ROUND_HALF_UP)
+    qty            = Decimal(str(quantity)).quantize(TWO, rounding=ROUND_HALF_UP)
+    line_total     = (final_price * qty).quantize(TWO, rounding=ROUND_HALF_UP)
+    product_id     = menu_item.product_id or 0
+
+    price_overridden = final_price != listed_price
+    if price_overridden and not price_override_reason:
+        raise ValidationError("Price override requires a reason.")
 
     item = OrderItem(
         order=order,
@@ -340,10 +350,10 @@ def add_menu_order_item(
         product_name=menu_item.name,
         price_list=price_list,
         quantity=qty,
-        listed_price=final_price,
+        listed_price=listed_price,
         final_price=final_price,
-        price_overridden=False,
-        price_override_reason="",
+        price_overridden=price_overridden,
+        price_override_reason=price_override_reason or "",
         sold_by=sold_by,
         line_total=line_total,
         menu_item=menu_item,
@@ -697,6 +707,113 @@ def submit_order(
     receipt.full_clean()
     receipt.save()
     return receipt
+
+
+# =============================== ATOMIC SUBMIT ===============================
+
+@transaction.atomic
+def submit_pos_order(
+    *,
+    created_by: Employee,
+    items: list,
+    session: POSSession | None = None,
+    receipt: Receipt | None = None,
+    discount: Decimal | float | str = 0,
+    table_note: str = "",
+    client_id: str | None = None,
+    order_client_id: str | None = None,
+) -> Receipt:
+    """
+    Atomic POS submission: creates (or reuses a draft) receipt, one order,
+    all order items, then submits — including stock deduction — in a single
+    transaction. Replaces the createReceipt → createOrder → addOrderItem×N
+    → submitOrder round-trip.
+
+    Pass `receipt` (a DRAFT receipt) to resubmit an edited order; existing
+    draft lines are replaced by `items`.
+    """
+    if client_id:
+        existing = Receipt.objects.filter(client_id=client_id).first()
+        if existing:
+            return existing
+
+    if not items:
+        raise ValidationError("Order must contain at least one item.")
+
+    if receipt is None:
+        if session is None:
+            raise ValidationError("A POS session is required.")
+        receipt, _ = create_receipt(
+            session=session,
+            created_by=created_by,
+            discount=discount,
+            table_note=table_note,
+            client_id=client_id,
+        )
+    else:
+        receipt = Receipt.objects.select_for_update().get(pk=receipt.pk)
+        if receipt.status != Receipt.DRAFT:
+            raise ValidationError(
+                f"Only DRAFT receipts can be submitted. "
+                f"Current status: {receipt.status}"
+            )
+        # Edit mode: replace any previously added draft lines.
+        Order.objects.filter(receipt=receipt).delete()
+        receipt.discount = Decimal(str(discount)).quantize(TWO, rounding=ROUND_HALF_UP)
+        receipt.table_note = table_note
+        receipt.save(update_fields=["discount", "table_note", "updated_at"])
+
+    order, _ = create_order(
+        receipt=receipt,
+        created_by=created_by,
+        client_id=order_client_id,
+    )
+
+    for entry in items:
+        product_id   = entry.get("product_id")
+        menu_item_id = entry.get("menu_item_id")
+        if bool(product_id) == bool(menu_item_id):
+            raise ValidationError(
+                "Each order item must specify exactly one of "
+                "product_id or menu_item_id."
+            )
+
+        if menu_item_id:
+            try:
+                menu_item = MenuItem.objects.get(pk=int(menu_item_id))
+            except MenuItem.DoesNotExist:
+                raise ValidationError(f"Menu item {menu_item_id} not found.")
+            add_menu_order_item(
+                order=order,
+                menu_item=menu_item,
+                quantity=entry.get("quantity"),
+                sold_by=created_by,
+                final_price=entry.get("final_price"),
+                price_override_reason=entry.get("price_override_reason"),
+                client_id=entry.get("client_id"),
+            )
+        else:
+            if entry.get("final_price") is None:
+                raise ValidationError(
+                    "final_price is required for product items."
+                )
+            try:
+                product = Product.objects.get(pk=int(product_id))
+            except Product.DoesNotExist:
+                raise ValidationError(f"Product {product_id} not found.")
+            menu_item = getattr(product, "menu_item", None)
+            add_order_item(
+                order=order,
+                product=product,
+                quantity=entry.get("quantity"),
+                final_price=entry.get("final_price"),
+                price_override_reason=entry.get("price_override_reason"),
+                sold_by=created_by,
+                menu_item=menu_item,
+                client_id=entry.get("client_id"),
+            )
+
+    return submit_order(receipt=receipt, performed_by=created_by)
 
 
 # =============================== RECALL ORDER ===============================
