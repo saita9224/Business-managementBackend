@@ -8,6 +8,7 @@ django-extensions==4.1
 django-tenants==3.10.1
 graphql-core==3.2.7
 greenlet==3.2.4
+gunicorn==26.0.0
 h11==0.16.0
 httpcore==1.0.9
 httpx==0.28.1
@@ -29,3 +30,4 @@ strawberry-graphql==0.286.0
 strawberry-graphql-django==0.67.0
 typing_extensions==4.15.0
 tzdata==2025.2
+uvicorn==0.51.0
