@@ -28,6 +28,7 @@ from .email_service import (
 )
 
 from backend.throttling import (
+    rate_limit_ip,
     rate_limit_login,
     rate_limit_auth_flow,
     rate_limit_registration,
@@ -265,6 +266,7 @@ class AuthMutation:
         If a revoked refresh token is replayed the entire token family
         is revoked (compromise detection) and an error is returned.
         """
+        rate_limit_ip(info, "refreshtoken", limit=30, window_seconds=300)
         try:
             _employee, _schema, new_access, new_refresh = await sync_to_async(
                 rotate_refresh_token

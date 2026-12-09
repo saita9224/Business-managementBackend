@@ -836,26 +836,23 @@ REFRESH_TOKEN_EXPIRES = getattr(
 )
 
 
-def _create_refresh_token_db(employee, family_id: str) -> tuple:
+def _create_refresh_token_db(employee, family_id: str):
     """
     Create and persist a new RefreshToken row for `employee`.
-    Returns (raw_token, RefreshToken_instance).
+    Returns the RefreshToken instance.
     Must be called inside the correct tenant schema context.
     """
     from employees.models import RefreshToken
 
-    raw      = RefreshToken.generate_raw()
-    jti      = secrets.token_hex(32)          # 64-char hex jti
-    hashed   = RefreshToken.hash_token(raw)
+    jti = secrets.token_hex(32)  # 64-char hex jti
 
-    rt = RefreshToken.objects.create(
+    return RefreshToken.objects.create(
         employee   = employee,
         jti        = jti,
-        token_hash = hashed,
+        token_hash = "",
         family_id  = family_id,
         expires_at = timezone.now() + timedelta(seconds=REFRESH_TOKEN_EXPIRES),
     )
-    return raw, rt
 
 
 def _create_refresh_jwt(jti: str, schema_name: str) -> str:
@@ -885,9 +882,8 @@ def issue_refresh_token(employee, schema_name: str) -> str:
     Must be called inside the correct tenant schema context.
     Returns the refresh JWT string to give to the client.
     """
-    import secrets as _secrets
-    family_id = _secrets.token_hex(16)
-    raw, rt   = _create_refresh_token_db(employee, family_id)
+    family_id = secrets.token_hex(16)
+    rt        = _create_refresh_token_db(employee, family_id)
     return _create_refresh_jwt(rt.jti, schema_name)
 
 
@@ -904,6 +900,7 @@ def rotate_refresh_token(refresh_jwt: str) -> tuple:
       - token expired (DB-level TTL exceeded)
       - employee inactive
     """
+    from django.db import transaction
     from jwt import ExpiredSignatureError, InvalidTokenError, DecodeError
     from employees.models import Employee, RefreshToken
 
@@ -924,50 +921,62 @@ def rotate_refresh_token(refresh_jwt: str) -> tuple:
     if not jti or not schema_name:
         raise ValueError("Malformed refresh token.")
 
-    # --- 2. Look up the DB record ---
+    # --- 2. Look up & lock the DB record atomically ---
+    error_message = None
     with schema_context(schema_name):
-        try:
-            rt = RefreshToken.objects.select_related("employee").get(jti=jti)
-        except RefreshToken.DoesNotExist:
-            raise ValueError("Refresh token not found. Please log in again.")
+        with transaction.atomic():
+            try:
+                rt = (
+                    RefreshToken.objects
+                    .select_for_update()
+                    .select_related("employee")
+                    .get(jti=jti)
+                )
+            except RefreshToken.DoesNotExist:
+                raise ValueError("Refresh token not found. Please log in again.")
 
-        # --- 3. Replay detection: revoked token used → revoke entire family ---
-        if rt.is_revoked:
-            logger.warning(
-                "Revoked refresh token replayed for employee %s schema %s — "
-                "revoking entire family %s",
-                rt.employee_id, schema_name, rt.family_id,
-            )
-            RefreshToken.objects.filter(
-                employee=rt.employee, family_id=rt.family_id
-            ).update(is_revoked=True)
-            raise ValueError(
-                "This refresh token has already been used. "
-                "If this was not you, please log in again immediately."
-            )
+            # --- 3. Replay detection: revoked token used → revoke entire family ---
+            if rt.is_revoked:
+                logger.warning(
+                    "Revoked refresh token replayed for employee %s schema %s — "
+                    "revoking entire family %s",
+                    rt.employee_id, schema_name, rt.family_id,
+                )
+                RefreshToken.objects.filter(
+                    employee=rt.employee, family_id=rt.family_id
+                ).update(is_revoked=True)
+                error_message = (
+                    "This refresh token has already been used. "
+                    "If this was not you, please log in again immediately."
+                )
 
-        # --- 4. DB-level expiry check ---
-        if rt.is_expired:
-            rt.is_revoked = True
-            rt.save(update_fields=["is_revoked"])
-            raise ValueError("Refresh token has expired. Please log in again.")
+            # --- 4. DB-level expiry check ---
+            elif rt.is_expired:
+                rt.is_revoked = True
+                rt.save(update_fields=["is_revoked"])
+                error_message = "Refresh token has expired. Please log in again."
 
-        employee = rt.employee
-        if not employee.is_active:
-            raise ValueError("Account is inactive.")
+            elif not rt.employee.is_active:
+                error_message = "Account is inactive."
 
-        # --- 5. Revoke old token (rotation) ---
-        rt.is_revoked = True
-        rt.save(update_fields=["is_revoked"])
+            else:
+                employee = rt.employee
 
-        # --- 6. Issue new token in same family ---
-        raw_new, new_rt = _create_refresh_token_db(employee, rt.family_id)
-        new_refresh_jwt = _create_refresh_jwt(new_rt.jti, schema_name)
+                # --- 5. Revoke old token (rotation) ---
+                rt.is_revoked = True
+                rt.save(update_fields=["is_revoked"])
 
-        # --- 7. Issue new access token ---
-        new_access_token = create_jwt_token(employee, schema_name)
+                # --- 6. Issue new token in same family ---
+                new_rt = _create_refresh_token_db(employee, rt.family_id)
+                new_refresh_jwt = _create_refresh_jwt(new_rt.jti, schema_name)
 
-        employee._jwt_schema_name = schema_name
+                # --- 7. Issue new access token ---
+                new_access_token = create_jwt_token(employee, schema_name)
+
+                employee._jwt_schema_name = schema_name
+
+    if error_message:
+        raise ValueError(error_message)
 
     return employee, schema_name, new_access_token, new_refresh_jwt
 

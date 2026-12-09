@@ -95,72 +95,73 @@ class JWTMiddleware(SchemaExtension):
 
         schema_switched = False
 
-        if request:
-            auth_header = (
-                request.headers.get("Authorization")
-                or request.META.get("HTTP_AUTHORIZATION")
-            )
+        try:
+            if request:
+                auth_header = (
+                    request.headers.get("Authorization")
+                    or request.META.get("HTTP_AUTHORIZATION")
+                )
 
-            if auth_header:
-                parts = auth_header.split()
+                if auth_header:
+                    parts = auth_header.split()
 
-                if len(parts) == 2:
-                    prefix, token = parts
+                    if len(parts) == 2:
+                        prefix, token = parts
 
-                    if prefix.lower() == "bearer":
-                        # FIX: resolve current_schema via sync_to_async
-                        # so it's read on the same thread queries run on.
-                        current_schema = await sync_to_async(
-                            _get_current_schema_name
-                        )()
+                        if prefix.lower() == "bearer":
+                            # FIX: resolve current_schema via sync_to_async
+                            # so it's read on the same thread queries run on.
+                            current_schema = await sync_to_async(
+                                _get_current_schema_name
+                            )()
 
-                        if current_schema and current_schema != "public":
-                            expected_schema_name = current_schema
-                        else:
-                            expected_schema_name = None
+                            if current_schema and current_schema != "public":
+                                expected_schema_name = current_schema
+                            else:
+                                expected_schema_name = None
 
-                        user = await decode_jwt_token(
-                            token,
-                            expected_schema_name=expected_schema_name,
-                        )
+                            user = await decode_jwt_token(
+                                token,
+                                expected_schema_name=expected_schema_name,
+                            )
 
-                        if user:
-                            set_attr(context, "user", user)
-                            logger.debug(f"Authenticated: {user.email}")
+                            if user:
+                                set_attr(context, "user", user)
+                                logger.debug(f"Authenticated: {user.email}")
 
-                            if (
-                                current_schema == "public"
-                                or current_schema is None
-                            ):
-                                jwt_schema_name = getattr(
-                                    user, "_jwt_schema_name", None
-                                )
-                                if jwt_schema_name:
-                                    # FIX: entire connection lookup +
-                                    # set_schema call happens inside
-                                    # _set_schema, dispatched via
-                                    # sync_to_async -- not resolved
-                                    # eagerly on the event-loop thread.
-                                    await sync_to_async(_set_schema)(
-                                        jwt_schema_name
+                                if (
+                                    current_schema == "public"
+                                    or current_schema is None
+                                ):
+                                    jwt_schema_name = getattr(
+                                        user, "_jwt_schema_name", None
                                     )
-                                    schema_switched = True
+                                    if jwt_schema_name:
+                                        # FIX: entire connection lookup +
+                                        # set_schema call happens inside
+                                        # _set_schema, dispatched via
+                                        # sync_to_async -- not resolved
+                                        # eagerly on the event-loop thread.
+                                        await sync_to_async(_set_schema)(
+                                            jwt_schema_name
+                                        )
+                                        schema_switched = True
 
-                            # Cache the user's permission codes once per
-                            # request so require_permission() doesn't hit
-                            # the DB on every resolver field. Runs after
-                            # any schema switch so queries hit the right
-                            # tenant tables.
-                            perm_codes = await sync_to_async(
-                                _load_permission_codes
-                            )(user)
-                            set_attr(context, "permission_codes", perm_codes)
-                        else:
-                            logger.debug("Invalid or expired token")
+                                # Cache the user's permission codes once per
+                                # request so require_permission() doesn't hit
+                                # the DB on every resolver field. Runs after
+                                # any schema switch so queries hit the right
+                                # tenant tables.
+                                perm_codes = await sync_to_async(
+                                    _load_permission_codes
+                                )(user)
+                                set_attr(context, "permission_codes", perm_codes)
+                            else:
+                                logger.debug("Invalid or expired token")
 
-        yield  # 👈 resolvers execute here
-
-        if schema_switched:
-            # FIX: same pattern -- resolve connection inside the
-            # sync_to_async-dispatched function.
-            await sync_to_async(_set_schema_to_public)()
+            yield  # 👈 resolvers execute here
+        finally:
+            if schema_switched:
+                # FIX: always restore public schema even if _load_permission_codes
+                # or a resolver raises an unhandled exception.
+                await sync_to_async(_set_schema_to_public)()

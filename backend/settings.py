@@ -135,6 +135,8 @@ DATABASES = {
         'PASSWORD': config('DB_PASSWORD'),
         'HOST':     config('DB_HOST', default='localhost'),
         'PORT':     config('DB_PORT', default='5432'),
+        'CONN_MAX_AGE': config('DB_CONN_MAX_AGE', default=60, cast=int),
+        'CONN_HEALTH_CHECKS': True,
     }
 }
 
@@ -197,6 +199,10 @@ GRAPHQL_IDE_ENABLED = config('GRAPHQL_IDE_ENABLED', default=DEBUG, cast=bool)
 # at a proxy, ensure it forwards X-Forwarded-Proto and set
 # SECURE_PROXY_SSL_HEADER accordingly.
 # ======================================================
+USE_X_FORWARDED_PROTO = config('USE_X_FORWARDED_PROTO', default=not DEBUG, cast=bool)
+if USE_X_FORWARDED_PROTO:
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
 SECURE_SSL_REDIRECT            = not DEBUG
 SECURE_HSTS_SECONDS            = 31536000 if not DEBUG else 0
 SECURE_HSTS_INCLUDE_SUBDOMAINS = not DEBUG
