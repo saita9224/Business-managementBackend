@@ -397,38 +397,12 @@ def _reason_consumption_rows(
     return rows
 
 
-# =============================== SUBMIT ORDER ===============================
-
-@transaction.atomic
-def submit_order(
-    *,
-    receipt: Receipt,
-    performed_by: Employee,
-    emit_stock: bool = True,
-) -> Receipt:
-
-    if receipt.status != Receipt.DRAFT:
-        raise ValidationError(
-            f"Only DRAFT receipts can be submitted. Current status: {receipt.status}"
-        )
-
-    all_orders = list(
-        Order.objects
-        .filter(receipt_id=receipt.pk)
-        .prefetch_related("items")
-        .order_by("-created_at")
-    )
-
-    orders = [o for o in all_orders if o.items.all().count() > 0]
-
-    if not orders:
-        raise ValidationError("Receipt has no items.")
-
-    # Prefetch everything the loop needs — without this each item
-    # costs a menu_item fetch, an ingredients query, and a
-    # Product.objects.get (N+1 per receipt line).
-    all_items = [item for order in orders for item in order.items.all()]
-
+def _prefetch_cost_maps(all_items):
+    """
+    Batch-load everything COGS/stock deduction needs for a set of order
+    items: products, menu items, stock-reason BOMs/recipes, and recipe
+    ingredients. Returns a 5-tuple of lookup maps.
+    """
     product_ids   = {i.product_id for i in all_items if i.product_id}
     menu_item_ids = {i.menu_item_id for i in all_items if i.menu_item_id}
 
@@ -475,6 +449,162 @@ def submit_order(
             .select_related("product")
         ):
             ingredients_map[ing.menu_item_id].append(ing)
+
+    return (
+        products_map,
+        menu_items_map,
+        reason_products_map,
+        reason_recipes_map,
+        ingredients_map,
+    )
+
+
+def _resolve_reason_obj(menu_item, sale_reason):
+    """
+    Reason stamp: a menu item may override the default SALE reason
+    (e.g. COOKING for recipe items). Falls back to SALE when unset,
+    inactive, or not valid for stock OUT.
+    """
+    if menu_item is not None and menu_item.stock_reason_id:
+        candidate = menu_item.stock_reason
+        if candidate.is_active and candidate.applies_to_out:
+            return candidate
+    return sale_reason
+
+
+def _compute_item_cogs(
+    item: OrderItem,
+    *,
+    menu_item,
+    ingredients,
+    reason_obj,
+    reason_products_map,
+    reason_recipes_map,
+    ingredients_map,
+    products_map,
+) -> Decimal:
+    """
+    Cost of one order line at current catalog costs. Shared by
+    submit_order (snapshot at sale time) and compute_receipt_cogs
+    (historical backfill).
+    """
+    if ingredients:
+        recipe_cost = Decimal("0")
+        for ingredient in ingredients:
+            if ingredient.product.cost_per_unit is not None:
+                recipe_cost += ingredient.quantity * ingredient.product.cost_per_unit
+        return (recipe_cost * item.quantity).quantize(TWO, rounding=ROUND_HALF_UP)
+
+    if item.product_id == 0:
+        if menu_item is None:
+            return Decimal("0.00")
+        consumption_rows = _reason_consumption_rows(
+            reason=reason_obj,
+            reason_products_map=reason_products_map,
+            reason_recipes_map=reason_recipes_map,
+            ingredients_map=ingredients_map,
+            menu_item_name=menu_item.name,
+        )
+        reason_cost = Decimal("0")
+        for product, qty_per_sale, _note in consumption_rows:
+            if product.cost_per_unit is not None:
+                reason_cost += product.cost_per_unit * qty_per_sale * item.quantity
+        return reason_cost.quantize(TWO, rounding=ROUND_HALF_UP)
+
+    product = products_map.get(item.product_id)
+    if product is not None and product.cost_per_unit is not None:
+        return (product.cost_per_unit * item.quantity).quantize(TWO, rounding=ROUND_HALF_UP)
+    return Decimal("0.00")
+
+
+def compute_receipt_cogs(receipt: Receipt) -> Decimal:
+    """
+    Recompute a receipt's COGS from current catalog costs without any
+    side effects. Used by the backfill_receipt_cogs command for receipts
+    submitted before Receipt.cogs existed.
+    """
+    orders = list(
+        Order.objects
+        .filter(receipt=receipt)
+        .prefetch_related("items")
+        .order_by("created_at")
+    )
+    all_items = [item for order in orders for item in order.items.all()]
+    if not all_items:
+        return Decimal("0.00")
+
+    (
+        products_map,
+        menu_items_map,
+        reason_products_map,
+        reason_recipes_map,
+        ingredients_map,
+    ) = _prefetch_cost_maps(all_items)
+
+    sale_reason = get_system_reason(StockMovement.SALE)
+    total = Decimal("0.00")
+
+    for order in orders:
+        for item in order.items.all():
+            menu_item = menu_items_map.get(item.menu_item_id)
+            ingredients = (
+                ingredients_map.get(menu_item.id, [])
+                if menu_item is not None else []
+            )
+            reason_obj = _resolve_reason_obj(menu_item, sale_reason)
+            total += _compute_item_cogs(
+                item,
+                menu_item=menu_item,
+                ingredients=ingredients,
+                reason_obj=reason_obj,
+                reason_products_map=reason_products_map,
+                reason_recipes_map=reason_recipes_map,
+                ingredients_map=ingredients_map,
+                products_map=products_map,
+            )
+
+    return total.quantize(TWO, rounding=ROUND_HALF_UP)
+
+
+# =============================== SUBMIT ORDER ===============================
+
+@transaction.atomic
+def submit_order(
+    *,
+    receipt: Receipt,
+    performed_by: Employee,
+    emit_stock: bool = True,
+) -> Receipt:
+
+    if receipt.status != Receipt.DRAFT:
+        raise ValidationError(
+            f"Only DRAFT receipts can be submitted. Current status: {receipt.status}"
+        )
+
+    all_orders = list(
+        Order.objects
+        .filter(receipt_id=receipt.pk)
+        .prefetch_related("items")
+        .order_by("-created_at")
+    )
+
+    orders = [o for o in all_orders if o.items.all().count() > 0]
+
+    if not orders:
+        raise ValidationError("Receipt has no items.")
+
+    # Prefetch everything the loop needs — without this each item
+    # costs a menu_item fetch, an ingredients query, and a
+    # Product.objects.get (N+1 per receipt line).
+    all_items = [item for order in orders for item in order.items.all()]
+
+    (
+        products_map,
+        menu_items_map,
+        reason_products_map,
+        reason_recipes_map,
+        ingredients_map,
+    ) = _prefetch_cost_maps(all_items)
 
     remaining_stock = {}
     if emit_stock:
@@ -533,11 +663,18 @@ def submit_order(
             # Reason stamp: a menu item may override the default SALE
             # reason (e.g. COOKING for recipe items). Falls back to SALE
             # when unset, inactive, or not valid for stock OUT.
-            reason_obj = sale_reason
-            if menu_item is not None and menu_item.stock_reason_id:
-                candidate = menu_item.stock_reason
-                if candidate.is_active and candidate.applies_to_out:
-                    reason_obj = candidate
+            reason_obj = _resolve_reason_obj(menu_item, sale_reason)
+
+            cogs += _compute_item_cogs(
+                item,
+                menu_item=menu_item,
+                ingredients=ingredients,
+                reason_obj=reason_obj,
+                reason_products_map=reason_products_map,
+                reason_recipes_map=reason_recipes_map,
+                ingredients_map=ingredients_map,
+                products_map=products_map,
+            )
 
             if ingredients:
                 # Recipe item: deduct each ingredient's base-unit quantity.
@@ -580,11 +717,6 @@ def submit_order(
                         menu_item=menu_item,
                         order_item=item,
                     )
-                recipe_cost = Decimal("0")
-                for ingredient in ingredients:
-                    if ingredient.product.cost_per_unit is not None:
-                        recipe_cost += ingredient.quantity * ingredient.product.cost_per_unit
-                cogs += (recipe_cost * item.quantity).quantize(TWO, rounding=ROUND_HALF_UP)
                 continue
 
             if item.product_id == 0:
@@ -603,7 +735,6 @@ def submit_order(
                 if not consumption_rows:
                     continue
 
-                reason_cost = Decimal("0")
                 for product, qty_per_sale, note in consumption_rows:
                     deducted = False
                     if emit_stock:
@@ -640,13 +771,6 @@ def submit_order(
                         menu_item=menu_item,
                         order_item=item,
                     )
-                    if product.cost_per_unit is not None:
-                        reason_cost += (
-                            product.cost_per_unit
-                            * qty_per_sale
-                            * item.quantity
-                        )
-                cogs += reason_cost.quantize(TWO, rounding=ROUND_HALF_UP)
                 continue
 
             inventory_deducted = False
@@ -683,8 +807,6 @@ def submit_order(
                     raise ValidationError(f"Unexpected inventory error: {str(exc)}")
 
             if product is not None:
-                if product.cost_per_unit is not None:
-                    cogs += (product.cost_per_unit * item.quantity).quantize(TWO, rounding=ROUND_HALF_UP)
                 POSStockMovement.objects.create(
                     receipt=receipt,
                     product=product,
@@ -856,9 +978,10 @@ def recall_order(
     receipt.status       = Receipt.DRAFT
     receipt.submitted_at = None
     receipt.subtotal     = Decimal("0.00")
+    receipt.cogs         = Decimal("0.00")
     receipt.total        = Decimal("0.00")
     receipt.save(update_fields=[
-        "status", "submitted_at", "subtotal", "total", "updated_at",
+        "status", "submitted_at", "subtotal", "cogs", "total", "updated_at",
     ])
     return receipt
 

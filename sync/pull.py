@@ -144,6 +144,7 @@ def serialize_order_item(oi: OrderItem) -> Dict[str, Any]:
         "listed_price": str(oi.listed_price),
         "final_price": str(oi.final_price),
         "line_total": str(oi.line_total),
+        "menu_item_id": str(oi.menu_item_id) if oi.menu_item_id else None,
         "created_at": _to_epoch_ms(oi.created_at),
     }
 

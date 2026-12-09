@@ -283,6 +283,7 @@ def handle_submit_pos_order(
         "status": result.status,
         "subtotal": str(result.subtotal),
         "total": str(result.total),
+        "cogs": str(result.cogs),
         "submitted_at": (
             result.submitted_at.isoformat() if result.submitted_at else None
         ),
