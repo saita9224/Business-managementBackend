@@ -68,7 +68,7 @@ class Employee(AbstractBaseUser, PermissionsMixin):
     # verify via the PIN sent in their welcome email.
     is_email_verified = models.BooleanField(default=False)
 
-    created_at = models.DateTimeField(auto_now_add=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
     objects = EmployeeManager()
 

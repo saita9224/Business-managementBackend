@@ -77,8 +77,8 @@ class EmployeeContract(models.Model):
     )
 
     is_active  = models.BooleanField(default=True)
-    created_at = models.DateTimeField(default=timezone.now)
-    updated_at = models.DateTimeField(auto_now=True)
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True, db_index=True)
 
     class Meta:
         ordering = ["employee__name"]
@@ -160,8 +160,8 @@ class AttendanceRecord(models.Model):
         related_name="recorded_attendance",
         help_text="Null if source=SELF.",
     )
-    created_at  = models.DateTimeField(default=timezone.now)
-    updated_at  = models.DateTimeField(auto_now=True)
+    created_at  = models.DateTimeField(default=timezone.now, db_index=True)
+    updated_at  = models.DateTimeField(auto_now=True, db_index=True)
 
     class Meta:
         ordering        = ["-date", "employee__name"]
@@ -243,8 +243,8 @@ class LeaveRequest(models.Model):
     )
     reviewed_at   = models.DateTimeField(null=True, blank=True)
     review_notes  = models.TextField(blank=True, null=True)
-    created_at    = models.DateTimeField(default=timezone.now)
-    updated_at    = models.DateTimeField(auto_now=True)
+    created_at    = models.DateTimeField(default=timezone.now, db_index=True)
+    updated_at    = models.DateTimeField(auto_now=True, db_index=True)
 
     class Meta:
         ordering = ["-created_at"]
@@ -342,8 +342,8 @@ class SalaryRecord(models.Model):
         related_name="approved_salaries",
     )
     approved_at = models.DateTimeField(null=True, blank=True)
-    created_at  = models.DateTimeField(default=timezone.now)
-    updated_at  = models.DateTimeField(auto_now=True)
+    created_at  = models.DateTimeField(default=timezone.now, db_index=True)
+    updated_at  = models.DateTimeField(auto_now=True, db_index=True)
 
     class Meta:
         ordering        = ["-period_year", "-period_month", "employee__name"]

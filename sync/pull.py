@@ -513,16 +513,30 @@ def _user_permission_codes(user) -> set:
     )
 
 
-def extract_pull_changes(last_pulled_at: Optional[float], user=None) -> Dict[str, Any]:
+def extract_pull_changes(
+    last_pulled_at: Optional[float],
+    user=None,
+    permission_codes=None,
+) -> Dict[str, Any]:
     since_dt = _parse_timestamp(last_pulled_at)
-    perms = _user_permission_codes(user)
+    # Prefer the middleware's per-request cached permission codes;
+    # fall back to a fresh DB lookup when called without a request
+    # context (e.g. tests, management commands).
+    if permission_codes is not None:
+        perms = set(permission_codes)
+    else:
+        perms = _user_permission_codes(user)
 
     def allowed(table: str) -> bool:
         return "*" in perms or TABLE_PERMISSIONS[table] in perms
 
     changes = {
         "products": get_table_changes(Product, serialize_product, since_dt, has_updated_at=True, queryset_fn=_with_stock) if allowed("products") else dict(_EMPTY_CHANGES),
-        "categories": get_table_changes(Category, serialize_category, since_dt, has_updated_at=True) if allowed("categories") else dict(_EMPTY_CHANGES),
+        # Category has no created_at column — updated_at is the only
+        # timestamp, so it doubles as the change marker. All deltas
+        # arrive via the "created" channel (updated channel stays
+        # empty); clients upsert by id either way.
+        "categories": get_table_changes(Category, serialize_category, since_dt, has_updated_at=True, created_field="updated_at") if allowed("categories") else dict(_EMPTY_CHANGES),
         "menu_categories": get_table_changes(MenuCategory, serialize_menu_category, since_dt, has_updated_at=True) if allowed("menu_categories") else dict(_EMPTY_CHANGES),
         "menu_items": get_table_changes(MenuItem, serialize_menu_item, since_dt, has_updated_at=True) if allowed("menu_items") else dict(_EMPTY_CHANGES),
         "pos_sessions": get_table_changes(POSSession, serialize_pos_session, since_dt, has_updated_at=True, created_field="opened_at", updated_field="closed_at") if allowed("pos_sessions") else dict(_EMPTY_CHANGES),

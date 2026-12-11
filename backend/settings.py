@@ -45,7 +45,6 @@ TENANT_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'employees',
-    'authentication',
     'expenses',
     'inventory',
     'POS',
@@ -65,10 +64,11 @@ INSTALLED_APPS = list(SHARED_APPS) + [
 TENANT_MODEL        = "tenants.Business"
 TENANT_DOMAIN_MODEL = "tenants.Domain"
 SHOW_PUBLIC_IF_NO_TENANT_FOUND = True
-ENABLE_X_TENANT_HEADER = config(
-    'ENABLE_X_TENANT_HEADER',
-    default=DEBUG,
-    cast=bool,
+# X-Tenant header switching is a development convenience only.
+# Hard-gated to DEBUG so a stray ENABLE_X_TENANT_HEADER=True in a
+# production .env can never expose arbitrary schema switching.
+ENABLE_X_TENANT_HEADER = (
+    config('ENABLE_X_TENANT_HEADER', default=DEBUG, cast=bool) and DEBUG
 )
 
 # CHANGE (#1): suffix used when a new tenant's Domain row is created
@@ -141,6 +141,31 @@ DATABASES = {
 }
 
 DATABASE_ROUTERS = ['django_tenants.routers.TenantSyncRouter']
+
+
+# ======================================================
+# CACHE — shared cache for rate limits, permission codes.
+# Redis when REDIS_URL is set (required for correct limits
+# across multiple Gunicorn workers); locmem otherwise.
+# ======================================================
+REDIS_URL = config('REDIS_URL', default='')
+if REDIS_URL:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'LOCATION': REDIS_URL,
+        }
+    }
+else:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        }
+    }
+
+# Trust X-Forwarded-For for client-IP detection (rate limiting).
+# Only enable when behind a known reverse proxy that sets/overwrites it.
+TRUST_X_FORWARDED_FOR = config('TRUST_X_FORWARDED_FOR', default=not DEBUG, cast=bool)
 
 
 # ======================================================

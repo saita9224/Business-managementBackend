@@ -120,13 +120,24 @@ class PasswordResetRequest(models.Model):
 # CHANGE (#3): EmailIndex fast-path cache
 # ======================================================
 class EmailIndex(models.Model):
-    
-    email       = models.EmailField(unique=True, db_index=True)
-    schema_name = models.CharField(max_length=63)
-    updated_at  = models.DateTimeField(auto_now=True)
+    """
+    Fast-path lookup: email -> tenant schema(s).
+
+    `schema_names` is the source of truth — a JSON list of every tenant
+    schema where this email has an active employee (an email can exist
+    in multiple businesses). `schema_name` is kept as the "primary"
+    (first) schema for backward compatibility with older readers.
+    Rows written before schema_names existed have an empty list; readers
+    must fall back to [schema_name] in that case.
+    """
+
+    email        = models.EmailField(unique=True, db_index=True)
+    schema_name  = models.CharField(max_length=63)
+    schema_names = models.JSONField(default=list, blank=True)
+    updated_at   = models.DateTimeField(auto_now=True)
 
     class Meta:
         app_label = 'tenants'
 
     def __str__(self):
-        return f"{self.email} -> {self.schema_name}"
+        return f"{self.email} -> {self.schema_names or self.schema_name}"

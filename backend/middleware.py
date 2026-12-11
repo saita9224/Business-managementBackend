@@ -36,22 +36,46 @@ def _set_schema_to_public():
     conn.set_schema_to_public()
 
 
+PERMISSION_CACHE_TTL = 60  # seconds
+
+
 def _load_permission_codes(user):
     """
     Resolve the user's permission codes once per request.
     Returns {"*"} for Admin (full bypass) or a set of codes.
     Must run after the tenant schema is active.
+
+    Cached per (schema, user) for PERMISSION_CACHE_TTL seconds — role
+    changes propagate within a minute. The Employee row itself is NOT
+    cached: decode_jwt_token still fetches it fresh every request so
+    is_active=False takes effect immediately.
     """
+    from django.core.cache import cache
+    from django.db import connection as conn
     from employees.models import RolePermission
 
-    if user.roles.filter(name__iexact="Admin").exists():
-        return {"*"}
+    schema_name = getattr(conn, "schema_name", "public")
+    cache_key = f"permcodes:{schema_name}:{user.id}"
 
-    return set(
-        RolePermission.objects
-        .filter(role__in=user.roles.all())
-        .values_list("permission__code", flat=True)
-    )
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return set(cached)
+
+    if user.roles.filter(name__iexact="Admin").exists():
+        codes = {"*"}
+    else:
+        codes = set(
+            RolePermission.objects
+            .filter(role__in=user.roles.all())
+            .values_list("permission__code", flat=True)
+        )
+
+    try:
+        cache.set(cache_key, tuple(sorted(codes)), PERMISSION_CACHE_TTL)
+    except Exception:
+        pass  # cache is best-effort; never block auth on it
+
+    return codes
 
 
 class JWTMiddleware(SchemaExtension):

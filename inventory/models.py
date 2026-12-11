@@ -15,7 +15,7 @@ from django.core.exceptions import ValidationError
 class Category(models.Model):
     client_id  = models.UUIDField(null=True, blank=True, unique=True, db_index=True)
     name       = models.CharField(max_length=100, unique=True)
-    updated_at = models.DateTimeField(auto_now=True)
+    updated_at = models.DateTimeField(auto_now=True, db_index=True)
 
     class Meta:
         ordering = ["name"]
@@ -78,8 +78,8 @@ class Product(models.Model):
         ),
     )
 
-    created_at = models.DateTimeField(default=timezone.now)
-    updated_at = models.DateTimeField(auto_now=True)
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True, db_index=True)
 
     class Meta:
         ordering = ["name"]
@@ -264,8 +264,8 @@ class StockMovementReason(models.Model):
         help_text="Inactive reasons cannot be used for new movements"
     )
     
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True, db_index=True)
     
     class Meta:
         ordering = ["sort_order", "name"]

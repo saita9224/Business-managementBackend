@@ -59,6 +59,7 @@ async def decode_jwt_token(
     expected_schema_name: str | None = None,
 ):
     from jwt import ExpiredSignatureError, InvalidTokenError, DecodeError
+    from employees.models import Employee
 
     try:
         payload = jwt.decode(token, JWT_SECRET, algorithms=[ALGORITHM])
@@ -94,8 +95,14 @@ async def decode_jwt_token(
     except (ExpiredSignatureError, InvalidTokenError, DecodeError):
         return None
 
-    except Exception:
+    except Employee.DoesNotExist:
+        # Token is valid but the employee row is gone — treat as
+        # unauthenticated rather than an error.
         return None
+
+    # Anything else (DB outage, programming error) must propagate so it
+    # surfaces as a 500 + Sentry event instead of a silent "unauthenticated"
+    # that triggers pointless refresh-token flows.
 
 
 def create_super_admin_jwt(
@@ -186,22 +193,73 @@ def build_auth_payload(
 # EmailIndex fast-path helpers
 # ======================================================
 
-def _index_lookup(email: str) -> str | None:
+def _index_get(email: str):
     from tenants.models import EmailIndex
 
     try:
-        return EmailIndex.objects.get(email__iexact=email).schema_name
+        return EmailIndex.objects.get(email__iexact=email)
     except EmailIndex.DoesNotExist:
         return None
 
 
+def _index_schemas(email: str) -> list:
+    """
+    All tenant schemas indexed for this email.
+    Falls back to the legacy single `schema_name` field for rows
+    written before `schema_names` existed. Empty list = unknown.
+    """
+    row = _index_get(email)
+    if row is None:
+        return []
+    return list(row.schema_names) if row.schema_names else [row.schema_name]
+
+
+def _index_lookup(email: str) -> str | None:
+    """Primary (first) indexed schema for this email, or None."""
+    schemas = _index_schemas(email)
+    return schemas[0] if schemas else None
+
+
 def _index_upsert(email: str, schema_name: str) -> None:
+    """Add `schema_name` to the email's indexed schema set (idempotent)."""
+    from django.db import transaction
     from tenants.models import EmailIndex
 
-    EmailIndex.objects.update_or_create(
-        email=email.lower(),
-        defaults={"schema_name": schema_name},
-    )
+    email_key = email.lower()
+    with transaction.atomic():
+        row, _ = EmailIndex.objects.select_for_update().get_or_create(
+            email=email_key,
+            defaults={"schema_name": schema_name, "schema_names": [schema_name]},
+        )
+        schemas = list(row.schema_names) if row.schema_names else [row.schema_name]
+        if schema_name in schemas:
+            return
+        schemas.append(schema_name)
+        row.schema_names = schemas
+        row.schema_name = schemas[0]
+        row.save(update_fields=["schema_name", "schema_names", "updated_at"])
+
+
+def _index_remove(email: str, schema_name: str) -> None:
+    """Remove one schema from the email's index; delete row when empty."""
+    from django.db import transaction
+    from tenants.models import EmailIndex
+
+    with transaction.atomic():
+        row = _index_get(email)
+        if row is None:
+            return
+        # Re-fetch under lock inside the transaction.
+        row = EmailIndex.objects.select_for_update().get(pk=row.pk)
+        schemas = list(row.schema_names) if row.schema_names else [row.schema_name]
+        if schema_name in schemas:
+            schemas.remove(schema_name)
+        if not schemas:
+            row.delete()
+            return
+        row.schema_names = schemas
+        row.schema_name = schemas[0]
+        row.save(update_fields=["schema_name", "schema_names", "updated_at"])
 
 
 def _index_delete(email: str) -> None:
@@ -215,8 +273,17 @@ def index_employee_email(email: str, schema_name: str) -> None:
         _index_upsert(email, schema_name)
 
 
-def deindex_employee_email(email: str) -> None:
-    if email:
+def deindex_employee_email(email: str, schema_name: str | None = None) -> None:
+    """
+    Remove an employee's email from the index. When `schema_name` is
+    given only that schema is removed (the email may exist in other
+    tenants); without it the whole row is deleted (legacy behaviour).
+    """
+    if not email:
+        return
+    if schema_name:
+        _index_remove(email, schema_name)
+    else:
         _index_delete(email)
 
 
@@ -224,9 +291,7 @@ def find_existing_google_user(google_id: str, email: str):
     from tenants.models import Business
     from employees.models import Employee, SocialAccount
 
-    indexed_schema = _index_lookup(email) if email else None
-
-    if indexed_schema:
+    for indexed_schema in (_index_schemas(email) if email else []):
         with schema_context(indexed_schema):
             try:
                 account = (
@@ -258,7 +323,7 @@ def find_existing_google_user(google_id: str, email: str):
                 )
                 return employee, indexed_schema
             except Employee.DoesNotExist:
-                _index_delete(email)
+                _index_remove(email, indexed_schema)
 
     for tenant in Business.objects.exclude(schema_name="public"):
 
@@ -449,9 +514,7 @@ def find_employee_by_email(email: str):
     from tenants.models import Business
     from employees.models import Employee
 
-    indexed_schema = _index_lookup(email)
-
-    if indexed_schema:
+    for indexed_schema in _index_schemas(email):
         with schema_context(indexed_schema):
             try:
                 employee = (
@@ -461,7 +524,7 @@ def find_employee_by_email(email: str):
                 )
                 return employee, indexed_schema
             except Employee.DoesNotExist:
-                _index_delete(email)
+                _index_remove(email, indexed_schema)
 
     for tenant in Business.objects.exclude(schema_name="public"):
 
@@ -507,12 +570,16 @@ def find_all_employees_by_email(email: str) -> list[dict]:
     in more than one business) before deciding whether to log in
     directly or ask the user to choose a business.
 
-    Deliberately does NOT use the EmailIndex fast path: the index can
-    only ever point to a single schema per email, so it's structurally
-    incapable of representing "this email exists in multiple tenants."
-    A full scan here is correct by construction. This only runs once
-    per login attempt, not on every authenticated request, so the cost
-    is bounded and acceptable.
+    Uses the EmailIndex fast path when a row exists: `schema_names`
+    holds every tenant schema where this email has an employee, so the
+    ambiguity check costs one query per *matching* schema instead of
+    one per tenant. When no index row exists (legacy data), falls back
+    to a full scan and heals the index from the results.
+
+    Caveat: the index is maintained on every employee create/update/
+    delete, so a row is assumed complete. If it ever drifts, an
+    ambiguous email could be under-reported — the full-scan fallback
+    on missing rows keeps pre-index data correct.
 
     Returns a list of dicts: [{"employee": ..., "schema_name": ...,
     "business_name": ...}, ...]
@@ -520,10 +587,22 @@ def find_all_employees_by_email(email: str) -> list[dict]:
     from tenants.models import Business
     from employees.models import Employee
 
+    tenants = {
+        t.schema_name: t
+        for t in Business.objects.exclude(schema_name="public")
+    }
+
+    indexed = _index_schemas(email)
+    if indexed:
+        candidate_schemas = [s for s in indexed if s in tenants]
+    else:
+        candidate_schemas = list(tenants.keys())
+
     matches = []
 
-    for tenant in Business.objects.exclude(schema_name="public"):
-        with schema_context(tenant.schema_name):
+    for schema_name in candidate_schemas:
+        tenant = tenants[schema_name]
+        with schema_context(schema_name):
             try:
                 employee = (
                     Employee.objects
@@ -532,10 +611,14 @@ def find_all_employees_by_email(email: str) -> list[dict]:
                 )
                 matches.append({
                     "employee":      employee,
-                    "schema_name":   tenant.schema_name,
+                    "schema_name":   schema_name,
                     "business_name": tenant.name,
                 })
+                if not indexed:
+                    _index_upsert(email, schema_name)
             except Employee.DoesNotExist:
+                if indexed:
+                    _index_remove(email, schema_name)
                 continue
 
     return matches

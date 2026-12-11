@@ -10,6 +10,7 @@ cache backend is unavailable so auth is never blocked by infra issues.
 
 import logging
 
+from django.conf import settings
 from django.core.cache import cache
 from graphql import GraphQLError
 
@@ -27,7 +28,9 @@ def get_client_ip(info) -> str:
         return "unknown"
 
     x_forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")
-    if x_forwarded_for:
+    # Only trust XFF when a known reverse proxy is expected to set it —
+    # otherwise clients can spoof their IP and bypass per-IP limits.
+    if x_forwarded_for and getattr(settings, "TRUST_X_FORWARDED_FOR", False):
         return x_forwarded_for.split(",")[0].strip()
     return request.META.get("REMOTE_ADDR", "unknown")
 
@@ -40,11 +43,13 @@ def check_rate_limit(key: str, limit: int, window_seconds: int) -> None:
     """
     cache_key = f"ratelimit:{key}"
     try:
-        count = cache.get(cache_key, 0)
-        if count >= limit:
+        # add() creates the key with the window TTL only on first hit;
+        # incr() is atomic on Redis so concurrent requests can't slip
+        # past the limit. Fixed window (TTL is not refreshed per hit).
+        cache.add(cache_key, 0, window_seconds)
+        count = cache.incr(cache_key)
+        if count > limit:
             raise GraphQLError(RATE_LIMIT_MESSAGE)
-        # set() refreshes the TTL, giving a sliding-ish window.
-        cache.set(cache_key, count + 1, window_seconds)
     except GraphQLError:
         raise
     except Exception as exc:  # fail open on cache errors

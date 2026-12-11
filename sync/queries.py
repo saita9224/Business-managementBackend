@@ -24,7 +24,15 @@ class SyncQuery:
         if not user or not user.is_authenticated:
             raise GraphQLError("Authentication required")
 
-        result = await sync_to_async(extract_pull_changes)(lastPulledAt, user)
+        ctx = info.context
+        permission_codes = (
+            ctx.get("permission_codes")
+            if isinstance(ctx, dict)
+            else getattr(ctx, "permission_codes", None)
+        )
+        result = await sync_to_async(extract_pull_changes)(
+            lastPulledAt, user, permission_codes
+        )
         return PullSyncResponse(
             changes=result["changes"],
             timestamp=result["timestamp"],

@@ -1,5 +1,6 @@
 # sync/mutations.py
 
+import asyncio
 import logging
 from typing import List
 import strawberry
@@ -8,6 +9,7 @@ from strawberry.exceptions import GraphQLError
 from asgiref.sync import sync_to_async
 from django.db import transaction
 from django.core.exceptions import ValidationError
+from django_tenants.utils import schema_context
 
 from employees.helpers import require_permission
 from backend.throttling import check_rate_limit
@@ -98,6 +100,56 @@ def _process_sync_batch(info: Info, mutations: List[SyncMutationInput]) -> List[
     return results
 
 
+def _process_single_sync_item_in_schema(
+    info: Info,
+    item: SyncMutationInput,
+    schema_name: str | None,
+) -> SyncItemResult:
+    """
+    Worker-thread wrapper: sync_to_async(thread_sensitive=False) runs on
+    arbitrary threads whose DB connection defaults to the public schema,
+    so the tenant schema must be re-established per item.
+    """
+    if schema_name:
+        with schema_context(schema_name):
+            return _process_single_sync_item(info, item)
+    return _process_single_sync_item(info, item)
+
+
+# Cap concurrent items so a 50-item batch can't exhaust the DB
+# connection pool or stampede downstream services.
+_SYNC_BATCH_CONCURRENCY = 5
+
+
+async def _process_sync_batch_async(
+    info: Info,
+    mutations: List[SyncMutationInput],
+) -> List[SyncItemResult]:
+    """
+    Process batch items concurrently. Each item keeps its own
+    transaction.atomic() (partial-success isolation preserved) and
+    _process_single_sync_item already converts every failure into a
+    SyncItemResult, so gather() preserves order and never raises for
+    item-level errors.
+    """
+    ctx = info.context
+    user = getattr(ctx, "user", None) or (
+        ctx.get("user") if isinstance(ctx, dict) else None
+    )
+    schema_name = getattr(user, "_jwt_schema_name", None) if user else None
+
+    semaphore = asyncio.Semaphore(_SYNC_BATCH_CONCURRENCY)
+
+    async def run(item: SyncMutationInput) -> SyncItemResult:
+        async with semaphore:
+            return await sync_to_async(
+                _process_single_sync_item_in_schema,
+                thread_sensitive=False,
+            )(info, item, schema_name)
+
+    return await asyncio.gather(*(run(item) for item in mutations))
+
+
 @strawberry.type
 class SyncMutation:
 
@@ -115,5 +167,5 @@ class SyncMutation:
         # catch-up but blocks runaway retry loops.
         check_rate_limit(f"pushsync:{user.id}", limit=60, window_seconds=60)
 
-        results = await sync_to_async(_process_sync_batch)(info, mutations)
+        results = await _process_sync_batch_async(info, mutations)
         return PushSyncPayload(results=results)

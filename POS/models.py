@@ -40,8 +40,8 @@ class POSSession(models.Model):
         on_delete=models.PROTECT,
         related_name="pos_sessions"
     )
-    opened_at    = models.DateTimeField(auto_now_add=True)
-    closed_at    = models.DateTimeField(null=True, blank=True)
+    opened_at    = models.DateTimeField(auto_now_add=True, db_index=True)
+    closed_at    = models.DateTimeField(null=True, blank=True, db_index=True)
     opening_cash = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     closing_cash = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     is_active    = models.BooleanField(default=True)
@@ -103,7 +103,7 @@ class Receipt(models.Model):
     )
     refunded_at = models.DateTimeField(null=True, blank=True)
     created_at  = models.DateTimeField(auto_now_add=True)
-    updated_at  = models.DateTimeField(auto_now=True)
+    updated_at  = models.DateTimeField(auto_now=True, db_index=True)
 
     class Meta:
         indexes = [
@@ -131,7 +131,7 @@ class Order(models.Model):
     client_id   = models.UUIDField(null=True, blank=True, unique=True, db_index=True)
     is_saved    = models.BooleanField(default=True)
     is_refunded = models.BooleanField(default=False)
-    created_at  = models.DateTimeField(auto_now_add=True)
+    created_at  = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:
         indexes = [
@@ -180,7 +180,7 @@ class OrderItem(models.Model):
         related_name="order_items",
     )
     client_id = models.UUIDField(null=True, blank=True, unique=True, db_index=True)
-    created_at = models.DateTimeField(default=timezone.now)
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
 
     class Meta:
         indexes = [
@@ -244,8 +244,8 @@ class CreditAccount(models.Model):
         related_name="settled_credits"
     )
     settled_at = models.DateTimeField(null=True, blank=True)
-    created_at = models.DateTimeField(default=timezone.now)
-    updated_at = models.DateTimeField(auto_now=True)
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True, db_index=True)
 
     class Meta:
         indexes = [
@@ -308,8 +308,8 @@ class MenuCategory(models.Model):
 
     key        = models.SlugField(max_length=80, unique=True)
     label      = models.CharField(max_length=100, unique=True)
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True, db_index=True)
 
     class Meta:
         ordering = ["label"]
@@ -365,8 +365,8 @@ class MenuItem(models.Model):
             "deducts the reason's product list (BOM) per sale."
         ),
     )
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True, db_index=True)
 
     class Meta:
         ordering = ["-is_pinned", "name"]

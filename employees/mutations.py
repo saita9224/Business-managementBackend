@@ -260,7 +260,7 @@ class EmployeeMutation:
 
         # Re-index only if the email actually changed.
         if email and old_email and email.lower() != old_email.lower():
-            deindex_employee_email(old_email)
+            deindex_employee_email(old_email, schema_name)
             index_employee_email(updated.email, schema_name)
 
         return updated
@@ -279,7 +279,7 @@ class EmployeeMutation:
         result = services.delete_employee(id)
 
         if result and email:
-            deindex_employee_email(email)
+            deindex_employee_email(email, _get_current_schema_name())
 
         return result
 
