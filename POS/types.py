@@ -50,6 +50,7 @@ class MenuItemIngredientType:
     product_name: str
     unit:        str
     quantity:    Decimal
+    client_id:   Optional[str] = None
 
 
 @strawberry.type
@@ -63,6 +64,11 @@ class MenuItemType:
     category:     str
     product_id:   Optional[strawberry.ID]
     stock_reason_id: Optional[strawberry.ID]
+
+    @strawberry.field
+    def client_id(self) -> Optional[str]:
+        value = getattr(self, "client_id", None)
+        return str(value) if value else None
 
     @strawberry.field
     def has_inventory(self) -> bool:
@@ -89,6 +95,7 @@ class MenuItemType:
                 product_name=ing.product.name,
                 unit=ing.product.unit or "",
                 quantity=ing.quantity,
+                client_id=str(ing.client_id) if ing.client_id else None,
             )
             for ing in rows
         ]

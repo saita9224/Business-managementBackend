@@ -89,8 +89,16 @@ def serialize_menu_category(mc: MenuCategory) -> Dict[str, Any]:
 
 
 def serialize_menu_item(mi: MenuItem) -> Dict[str, Any]:
+    client_id = getattr(mi, "client_id", None)
+    ingredients = getattr(mi, "ingredients", None)
+    ingredient_rows = (
+        ingredients.all()
+        if ingredients is not None and hasattr(ingredients, "all")
+        else []
+    )
     return {
         "id": str(mi.id),
+        "client_id": str(client_id) if client_id else None,
         "name": mi.name,
         "category": mi.category,
         "emoji": mi.emoji,
@@ -99,6 +107,15 @@ def serialize_menu_item(mi: MenuItem) -> Dict[str, Any]:
         "stock_reason_id": str(mi.stock_reason_id) if mi.stock_reason_id else None,
         "is_available": mi.is_available,
         "is_pinned": mi.is_pinned,
+        "ingredients": [
+            {
+                "id": str(ing.id),
+                "client_id": str(ing.client_id) if ing.client_id else None,
+                "product_id": str(ing.product_id),
+                "quantity": float(ing.quantity),
+            }
+            for ing in ingredient_rows
+        ],
         "created_at": _to_epoch_ms(mi.created_at),
         "updated_at": _to_epoch_ms(mi.updated_at),
     }
@@ -499,6 +516,13 @@ def _reasons_prefetch(qs):
     return qs.prefetch_related("reason_products")
 
 
+def _menu_items_prefetch(qs):
+    """Batch menu item links and recipe rows for serialize_menu_item."""
+    return qs.select_related("product", "stock_reason").prefetch_related(
+        "ingredients__product"
+    )
+
+
 def _user_permission_codes(user) -> set:
     """Return the set of permission codes for the user, or {'*'} for Admin."""
     if user is None:
@@ -538,7 +562,7 @@ def extract_pull_changes(
         # empty); clients upsert by id either way.
         "categories": get_table_changes(Category, serialize_category, since_dt, has_updated_at=True, created_field="updated_at") if allowed("categories") else dict(_EMPTY_CHANGES),
         "menu_categories": get_table_changes(MenuCategory, serialize_menu_category, since_dt, has_updated_at=True) if allowed("menu_categories") else dict(_EMPTY_CHANGES),
-        "menu_items": get_table_changes(MenuItem, serialize_menu_item, since_dt, has_updated_at=True) if allowed("menu_items") else dict(_EMPTY_CHANGES),
+        "menu_items": get_table_changes(MenuItem, serialize_menu_item, since_dt, has_updated_at=True, queryset_fn=_menu_items_prefetch) if allowed("menu_items") else dict(_EMPTY_CHANGES),
         "pos_sessions": get_table_changes(POSSession, serialize_pos_session, since_dt, has_updated_at=True, created_field="opened_at", updated_field="closed_at") if allowed("pos_sessions") else dict(_EMPTY_CHANGES),
         "receipts": get_table_changes(Receipt, serialize_receipt, since_dt, has_updated_at=True) if allowed("receipts") else dict(_EMPTY_CHANGES),
         "orders": get_table_changes(Order, serialize_order, since_dt, has_updated_at=False) if allowed("orders") else dict(_EMPTY_CHANGES),

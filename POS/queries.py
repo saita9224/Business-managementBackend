@@ -278,6 +278,7 @@ class POSQuery:
                 product_name=ing.product.name,
                 unit=ing.product.unit or "",
                 quantity=ing.quantity,
+                client_id=str(ing.client_id) if ing.client_id else None,
             )
             for ing in rows
         ]

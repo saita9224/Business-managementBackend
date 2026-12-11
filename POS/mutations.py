@@ -177,12 +177,14 @@ class CreateMenuCategoryInput:
 
 @strawberry.input
 class CreateMenuItemInput:
-    name:       str
-    emoji:      str
-    price:      float
-    category:   str  = "other"
-    is_pinned:  bool = False
-    product_id: Optional[strawberry.ID] = None
+    name:         str
+    emoji:        str
+    price:        float
+    category:     str  = "other"
+    is_pinned:    bool = False
+    is_available: bool = True
+    client_id:    Optional[str] = None
+    product_id:   Optional[strawberry.ID] = None
     stock_reason_id: Optional[strawberry.ID] = None
 
 
@@ -203,6 +205,7 @@ class UpdateMenuItemInput:
 class RecipeIngredientInput:
     product_id: strawberry.ID
     quantity:   float
+    client_id:  Optional[str] = None
 
 
 @strawberry.input
@@ -572,6 +575,8 @@ class POSMutation:
                 price=input.price,
                 category=input.category,
                 is_pinned=input.is_pinned,
+                is_available=input.is_available,
+                client_id=input.client_id,
                 product_id=int(input.product_id) if input.product_id else None,
                 stock_reason_id=int(input.stock_reason_id) if input.stock_reason_id else None,
             )
@@ -620,7 +625,11 @@ class POSMutation:
             rows = await sync_to_async(svc_set_menu_item_ingredients)(
                 menu_item=menu_item,
                 ingredients=[
-                    {"product_id": int(i.product_id), "quantity": i.quantity}
+                    {
+                        "product_id": int(i.product_id),
+                        "quantity": i.quantity,
+                        "client_id": i.client_id,
+                    }
                     for i in input.ingredients
                 ],
             )
@@ -631,6 +640,7 @@ class POSMutation:
                     product_name=ing.product.name,
                     unit=ing.product.unit or "",
                     quantity=ing.quantity,
+                    client_id=str(ing.client_id) if ing.client_id else None,
                 )
                 for ing in rows
             ]

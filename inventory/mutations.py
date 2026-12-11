@@ -25,6 +25,7 @@ from .services import (
     remove_stock               as remove_stock_service,
     create_product             as create_product_service,
     create_product_with_stock  as create_product_with_stock_service,
+    update_product_cost        as update_product_cost_service,
     create_product_packaging   as create_product_packaging_service,
     delete_product_packaging   as delete_product_packaging_service,
     submit_reconciliation      as submit_reconciliation_service,
@@ -57,6 +58,8 @@ class CreateProductInput:
     category_id:         Optional[strawberry.ID] = None
     auto_deduct_on_sale: bool = False
     reorder_level:       Optional[float] = None
+    cost_per_unit:       Optional[float] = None
+    cost_packaging:      Optional[str] = None
 
 
 @strawberry.input
@@ -75,6 +78,13 @@ class CreateProductWithStockInput:
 class UpdateProductReorderLevelInput:
     product_id:    strawberry.ID
     reorder_level: Optional[float] = None
+
+
+@strawberry.input
+class UpdateProductCostInput:
+    product_id:     strawberry.ID
+    cost_per_unit:  Optional[float] = None
+    cost_packaging: Optional[str] = None
 
 
 @strawberry.input
@@ -303,6 +313,8 @@ class InventoryMutation:
                 category=category,
                 auto_deduct_on_sale=input.auto_deduct_on_sale,
                 reorder_level=input.reorder_level,
+                cost_per_unit=input.cost_per_unit,
+                cost_packaging=input.cost_packaging,
             )
 
             # Reload with category pre-fetched so wrap_product
@@ -396,6 +408,42 @@ class InventoryMutation:
             product.reorder_level = input.reorder_level
             product.save(update_fields=["reorder_level", "updated_at"])
             return product
+
+        try:
+            product = await sync_to_async(run)()
+        except Exception as e:
+            raise GraphQLError(str(e))
+
+        stock = await info.context.current_stock_loader.load(product.id)
+        return wrap_product(product, float(stock or 0))
+
+    # --------------------------------------------------------
+    # UPDATE PRODUCT COST (manual COGS input)
+    # --------------------------------------------------------
+    @strawberry.mutation
+    @permission_required("inventory.product.update")
+    async def update_product_cost(
+        self,
+        info:  Info,
+        input: UpdateProductCostInput,
+    ) -> ProductType:
+
+        def run():
+            try:
+                product = Product.objects.select_related("category").get(
+                    pk=input.product_id
+                )
+            except Product.DoesNotExist:
+                raise ValueError("Product not found")
+
+            if input.cost_per_unit is None:
+                raise ValueError("cost_per_unit is required")
+
+            return update_product_cost_service(
+                product=product,
+                cost_per_unit=input.cost_per_unit,
+                cost_packaging=input.cost_packaging,
+            )
 
         try:
             product = await sync_to_async(run)()

@@ -1209,6 +1209,8 @@ def create_menu_item(
     price: Decimal | float | str,
     category: str = MenuItem.OTHER,
     is_pinned: bool = False,
+    is_available: bool = True,
+    client_id: str | None = None,
     product_id: int | None = None,
     stock_reason_id: int | None = None,
 ) -> MenuItem:
@@ -1236,6 +1238,8 @@ def create_menu_item(
         price=Decimal(str(price)).quantize(TWO, rounding=ROUND_HALF_UP),
         category=menu_category.key,
         is_pinned=is_pinned,
+        is_available=is_available,
+        client_id=client_id,
         product=product,
         stock_reason=stock_reason,
     )
@@ -1384,12 +1388,15 @@ def set_menu_item_ingredients(
                 menu_item=menu_item,
                 product=products[pid],
                 quantity=qty,
+                client_id=entry.get("client_id"),
             )
         )
 
     with transaction.atomic():
         menu_item.ingredients.all().delete()
         MenuItemIngredient.objects.bulk_create(rows)
+        menu_item.updated_at = timezone.now()
+        menu_item.save(update_fields=["updated_at"])
 
     return list(
         menu_item.ingredients.select_related("product").all()

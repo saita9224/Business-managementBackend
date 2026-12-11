@@ -69,6 +69,26 @@ def to_base_units(
     return (qty * packaging.quantity_in_base).quantize(Decimal("0.001"))
 
 
+def _cost_per_base_unit(
+    product: Product,
+    cost,
+    packaging_label: str | None = None,
+) -> Decimal:
+    """
+    Convert a cost expressed in a packaging into cost per base unit.
+    `cost` is the price of ONE packaging unit; the result is the price
+    of one Product.unit base unit.
+    """
+    cost_dec = Decimal(str(cost))
+    if cost_dec <= 0:
+        raise ValidationError("Cost must be greater than zero")
+
+    packaging = resolve_packaging(product, packaging_label)
+    if packaging is None:
+        return cost_dec.quantize(Decimal("0.01"))
+    return (cost_dec / packaging.quantity_in_base).quantize(Decimal("0.01"))
+
+
 # ======================================================
 # PACKAGING MANAGEMENT
 # ======================================================
@@ -199,6 +219,29 @@ def apply_purchase_cost(
     product.cost_per_unit = new_cost.quantize(Decimal("0.01"))
     product.cost_generated = False
     product.save(update_fields=["cost_per_unit", "cost_generated", "updated_at"])
+
+
+def update_product_cost(
+    *,
+    product: Product,
+    cost_per_unit,
+    cost_packaging: str | None = None,
+) -> Product:
+    """
+    Set Product.cost_per_unit manually.
+
+    `cost_per_unit` is the cost of one unit in `cost_packaging` (or the
+    product's base unit when no packaging is given). The stored value is
+    always per base unit so COGS math stays consistent.
+    """
+    product.cost_per_unit = _cost_per_base_unit(
+        product,
+        cost_per_unit,
+        cost_packaging,
+    )
+    product.cost_generated = False
+    product.save(update_fields=["cost_per_unit", "cost_generated", "updated_at"])
+    return product
 
 
 # ======================================================
@@ -437,13 +480,15 @@ def create_product(
     category=None,
     auto_deduct_on_sale: bool = False,
     reorder_level=None,
+    cost_per_unit=None,
+    cost_packaging: str | None = None,
 ) -> tuple:
 
     name = (name or "").strip()
     if not name:
         raise ValidationError("Product name is required")
 
-    return Product.objects.get_or_create(
+    product, created = Product.objects.get_or_create(
         name__iexact=name,
         defaults={
             "name":                name,
@@ -453,6 +498,15 @@ def create_product(
             "reorder_level":       reorder_level,
         },
     )
+
+    if cost_per_unit is not None and (created or product.cost_per_unit is None):
+        update_product_cost(
+            product=product,
+            cost_per_unit=cost_per_unit,
+            cost_packaging=cost_packaging,
+        )
+
+    return product, created
 
 
 # ======================================================

@@ -33,6 +33,9 @@ from .types import (
     CreditExposureItemType,
     CashPositionSummaryType,
     CashCategoryBreakdownType,
+    ProfitLossSummaryType,
+    ProfitLossDailyBreakdownType,
+    InventoryLossReasonBreakdownType,
 )
 
 ZERO = Decimal("0.00")
@@ -228,6 +231,245 @@ class ReportQuery:
                 )
                 for row in rows
             ]
+
+        return await sync_to_async(fetch)()
+
+
+    # ======================================================
+    # PROFIT & LOSS REPORT
+    # ======================================================
+
+    @strawberry.field
+    @permission_required("reports.view_sales")
+    async def profit_loss_report(
+        self,
+        info:       Info,
+        start_date: date,
+        end_date:   date,
+    ) -> ProfitLossSummaryType:
+
+        def fetch():
+            from POS.models import Receipt
+            from inventory.models import StockMovement
+            from expenses.models import ExpenseItem
+            from hr.models import SalaryPayment
+
+            start_dt, end_dt = _datetime_range(start_date, end_date)
+            sales_statuses = [Receipt.PAID, Receipt.CREDIT, Receipt.REFUNDED]
+
+            sales_qs = Receipt.objects.filter(
+                submitted_at__gte=start_dt,
+                submitted_at__lt=end_dt,
+                status__in=sales_statuses,
+            )
+            sales_agg = sales_qs.aggregate(
+                revenue=Coalesce(Sum("total"), ZERO, output_field=DecimalField()),
+                cogs=Coalesce(Sum("cogs"), ZERO, output_field=DecimalField()),
+            )
+            sales_revenue = _dec(sales_agg["revenue"])
+            sales_cogs    = _dec(sales_agg["cogs"])
+
+            zero_agg = sales_qs.filter(total__gt=0, cogs=0).aggregate(
+                count=Count("id"),
+                revenue=Coalesce(Sum("total"), ZERO, output_field=DecimalField()),
+            )
+            receipts_with_zero_cogs = zero_agg["count"] or 0
+            uncosted_revenue = _dec(zero_agg["revenue"])
+
+            refund_qs = Receipt.objects.filter(
+                status=Receipt.REFUNDED,
+                refunded_at__gte=start_dt,
+                refunded_at__lt=end_dt,
+            )
+            refund_agg = refund_qs.aggregate(
+                revenue=Coalesce(Sum("total"), ZERO, output_field=DecimalField()),
+                cogs=Coalesce(Sum("cogs"), ZERO, output_field=DecimalField()),
+            )
+            refund_revenue = _dec(refund_agg["revenue"])
+            refund_cogs    = _dec(refund_agg["cogs"])
+
+            net_revenue = _dec(sales_revenue - refund_revenue)
+            net_cogs    = _dec(sales_cogs - refund_cogs)
+            gross_profit = _dec(net_revenue - net_cogs)
+
+            daily = {}
+
+            def _bucket(day):
+                return daily.setdefault(
+                    day,
+                    {"revenue": ZERO, "cogs": ZERO, "inventory_loss": ZERO},
+                )
+
+            sales_daily = (
+                sales_qs
+                .annotate(day=TruncDate("submitted_at"))
+                .values("day")
+                .annotate(
+                    revenue=Coalesce(Sum("total"), ZERO, output_field=DecimalField()),
+                    cogs=Coalesce(Sum("cogs"), ZERO, output_field=DecimalField()),
+                )
+            )
+            for row in sales_daily:
+                bucket = _bucket(row["day"])
+                bucket["revenue"] += _dec(row["revenue"])
+                bucket["cogs"] += _dec(row["cogs"])
+
+            refund_daily = (
+                refund_qs
+                .annotate(day=TruncDate("refunded_at"))
+                .values("day")
+                .annotate(
+                    revenue=Coalesce(Sum("total"), ZERO, output_field=DecimalField()),
+                    cogs=Coalesce(Sum("cogs"), ZERO, output_field=DecimalField()),
+                )
+            )
+            for row in refund_daily:
+                bucket = _bucket(row["day"])
+                bucket["revenue"] -= _dec(row["revenue"])
+                bucket["cogs"] -= _dec(row["cogs"])
+
+            loss_qs = (
+                StockMovement.objects
+                .filter(
+                    movement_type=StockMovement.OUT,
+                    occurred_at__gte=start_dt,
+                    occurred_at__lt=end_dt,
+                    expense_item__isnull=True,
+                )
+                .select_related("product", "reason")
+            )
+
+            tz = timezone.get_current_timezone()
+            loss_map = {}
+            inventory_loss_total = ZERO
+            uncosted_loss_quantity = Decimal("0")
+
+            for sm in loss_qs.iterator():
+                reason = sm.reason
+                reason_code = sm.reason_code or (reason.code if reason else None)
+
+                if reason is not None and reason.is_sale_related:
+                    continue
+                if reason_code == StockMovement.SALE:
+                    continue
+                if reason is not None and reason.category in {"SALE", "TRANSFER"}:
+                    continue
+
+                qty = Decimal(str(sm.quantity or 0))
+                cost = sm.product.cost_per_unit
+                if cost is None:
+                    loss = ZERO
+                    uncosted_loss_quantity += qty
+                else:
+                    loss = (qty * cost).quantize(Decimal("0.01"))
+
+                inventory_loss_total += loss
+
+                day = sm.occurred_at.astimezone(tz).date() if sm.occurred_at else None
+                if day is not None:
+                    _bucket(day)["inventory_loss"] += loss
+
+                key = (
+                    reason_code or "UNKNOWN",
+                    reason.name if reason else None,
+                    reason.category if reason else None,
+                )
+                agg = loss_map.setdefault(
+                    key,
+                    {"total_loss": ZERO, "movement_count": 0, "uncosted_quantity": Decimal("0")},
+                )
+                agg["total_loss"] += loss
+                agg["movement_count"] += 1
+                if cost is None:
+                    agg["uncosted_quantity"] += qty
+
+            inventory_loss_breakdown = [
+                InventoryLossReasonBreakdownType(
+                    reason_code=code,
+                    reason_name=name,
+                    category=category,
+                    total_loss=_dec(values["total_loss"]),
+                    movement_count=values["movement_count"],
+                    uncosted_quantity=values["uncosted_quantity"].quantize(Decimal("0.001")),
+                )
+                for (code, name, category), values in sorted(
+                    loss_map.items(),
+                    key=lambda item: (item[1]["total_loss"], item[1]["movement_count"]),
+                    reverse=True,
+                )
+            ]
+
+            daily_breakdown = [
+                ProfitLossDailyBreakdownType(
+                    date=day,
+                    revenue=_dec(bucket["revenue"]),
+                    cogs=_dec(bucket["cogs"]),
+                    gross_profit=_dec(bucket["revenue"] - bucket["cogs"]),
+                    inventory_loss=_dec(bucket["inventory_loss"]),
+                )
+                for day, bucket in sorted(daily.items())
+            ]
+
+            stock_in_expense_ids = StockMovement.objects.filter(
+                movement_type=StockMovement.IN,
+                expense_item__isnull=False,
+            ).values("expense_item_id")
+
+            expense_qs = ExpenseItem.objects.filter(
+                expense_date__gte=start_date,
+                expense_date__lte=end_date,
+            )
+            inventory_purchases = _dec(
+                expense_qs.filter(id__in=stock_in_expense_ids).aggregate(
+                    total=Coalesce(Sum("total_price"), ZERO, output_field=DecimalField())
+                )["total"]
+            )
+            operating_expenses = _dec(
+                expense_qs.exclude(id__in=stock_in_expense_ids).aggregate(
+                    total=Coalesce(Sum("total_price"), ZERO, output_field=DecimalField())
+                )["total"]
+            )
+            payroll_total = _dec(
+                SalaryPayment.objects.filter(
+                    paid_at__gte=start_dt,
+                    paid_at__lt=end_dt,
+                ).aggregate(
+                    total=Coalesce(Sum("amount"), ZERO, output_field=DecimalField())
+                )["total"]
+            )
+
+            inventory_loss_total = _dec(inventory_loss_total)
+            gross_profit_after_inventory_losses = _dec(gross_profit - inventory_loss_total)
+            net_profit = _dec(
+                gross_profit_after_inventory_losses - operating_expenses - payroll_total
+            )
+            gross_margin_percent = (
+                (gross_profit_after_inventory_losses / net_revenue * Decimal("100"))
+                .quantize(Decimal("0.1"))
+                if net_revenue > 0 else None
+            )
+
+            return ProfitLossSummaryType(
+                sales_revenue=sales_revenue,
+                refund_revenue=refund_revenue,
+                net_revenue=net_revenue,
+                sales_cogs=sales_cogs,
+                refund_cogs=refund_cogs,
+                net_cogs=net_cogs,
+                gross_profit=gross_profit,
+                inventory_loss_total=inventory_loss_total,
+                gross_profit_after_inventory_losses=gross_profit_after_inventory_losses,
+                inventory_purchases=inventory_purchases,
+                operating_expenses=operating_expenses,
+                payroll_total=payroll_total,
+                net_profit=net_profit,
+                gross_margin_percent=gross_margin_percent,
+                receipts_with_zero_cogs=receipts_with_zero_cogs,
+                uncosted_revenue=uncosted_revenue,
+                uncosted_loss_quantity=uncosted_loss_quantity.quantize(Decimal("0.001")),
+                inventory_loss_breakdown=inventory_loss_breakdown,
+                daily_breakdown=daily_breakdown,
+            )
 
         return await sync_to_async(fetch)()
 

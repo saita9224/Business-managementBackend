@@ -365,6 +365,7 @@ class MenuItem(models.Model):
             "deducts the reason's product list (BOM) per sale."
         ),
     )
+    client_id = models.UUIDField(null=True, blank=True, unique=True, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     updated_at = models.DateTimeField(auto_now=True, db_index=True)
 

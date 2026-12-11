@@ -20,6 +20,10 @@ from POS.services import (
     create_credit_account as svc_create_credit_account,
     settle_credit as svc_settle_credit,
     record_cash_movement as svc_record_cash_movement,
+    create_menu_item as svc_create_menu_item,
+    update_menu_item as svc_update_menu_item,
+    delete_menu_item as svc_delete_menu_item,
+    set_menu_item_ingredients as svc_set_menu_item_ingredients,
 )
 from expenses.services import (
     create_expense_item as svc_create_expense_item,
@@ -29,6 +33,7 @@ from inventory.models import Product
 from inventory.services import (
     add_stock as svc_add_stock,
     remove_stock as svc_remove_stock,
+    update_product_cost as svc_update_product_cost,
 )
 from hr.services import self_check_in, self_check_out, request_leave, add_salary_payment as svc_add_salary_payment
 from hr.models import AttendanceRecord, LeaveRequest, SalaryRecord, SalaryPayment
@@ -563,6 +568,17 @@ def handle_create_product(user, payload, client_id):
         elif product.client_id is None:
             product.client_id = client_id
             product.save(update_fields=["client_id"])
+
+    cost = payload.get("cost_per_unit")
+    if cost is None:
+        cost = payload.get("costPerUnit")
+    if cost is not None and (created or product.cost_per_unit is None):
+        svc_update_product_cost(
+            product=product,
+            cost_per_unit=cost,
+            cost_packaging=payload.get("cost_packaging") or payload.get("costPackaging"),
+        )
+
     if created and float(payload.get("quantity") or 0) > 0:
         reason = payload.get("reason") or "ADJUSTMENT"
         if reason == "PURCHASE":
@@ -624,6 +640,173 @@ def handle_create_product_with_stock(user, payload, client_id):
         performed_by=user,
     )
     return True, {"product_id": product.id}
+
+
+def handle_update_product_cost(user, payload, client_id):
+    product = _resolve(Product, payload.get("product_id") or payload.get("productId"))
+    if not product:
+        raise ValidationError("Product not found")
+
+    cost = payload.get("cost_per_unit")
+    if cost is None:
+        cost = payload.get("costPerUnit")
+    if cost is None:
+        raise ValidationError("cost_per_unit is required in payload")
+
+    packaging = payload.get("cost_packaging") or payload.get("costPackaging")
+    product = svc_update_product_cost(
+        product=product,
+        cost_per_unit=cost,
+        cost_packaging=packaging,
+    )
+    return True, {
+        "product_id": product.id,
+        "cost_per_unit": str(product.cost_per_unit),
+    }
+
+
+def _resolve_menu_item(payload):
+    ref = (
+        payload.get("menu_item_id")
+        or payload.get("menuItemId")
+        or payload.get("item_id")
+        or payload.get("itemId")
+        or payload.get("menu_item_client_id")
+        or payload.get("menuItemClientId")
+    )
+    return _resolve(MenuItem, ref), ref
+
+
+def _optional_bool(payload, *keys):
+    for key in keys:
+        if key in payload and payload.get(key) is not None:
+            return bool(payload.get(key))
+    return None
+
+
+def _menu_item_response(item):
+    return {
+        "menu_item_id": item.id,
+        "client_id": str(item.client_id) if item.client_id else None,
+        "name": item.name,
+        "price": str(item.price),
+        "category": item.category,
+        "is_available": item.is_available,
+        "is_pinned": item.is_pinned,
+        "product_id": item.product_id,
+        "stock_reason_id": item.stock_reason_id,
+    }
+
+
+def handle_create_menu_item(user, payload, client_id):
+    existing = MenuItem.objects.filter(client_id=client_id).first()
+    if existing:
+        return False, _menu_item_response(existing)
+
+    if payload.get("price") is None:
+        raise ValidationError("price is required in payload")
+
+    product_ref = (
+        payload.get("product_id")
+        or payload.get("productId")
+        or payload.get("product_client_id")
+        or payload.get("productClientId")
+    )
+    product = _resolve(Product, product_ref) if product_ref else None
+    if product_ref and not product:
+        raise ValidationError("Product not found")
+
+    stock_reason_id = payload.get("stock_reason_id") or payload.get("stockReasonId")
+    is_pinned = _optional_bool(payload, "is_pinned", "isPinned")
+    is_available = _optional_bool(payload, "is_available", "isAvailable")
+    item = svc_create_menu_item(
+        name=payload.get("name") or "",
+        emoji=payload.get("emoji") or "🛒",
+        price=payload.get("price"),
+        category=payload.get("category") or MenuItem.OTHER,
+        is_pinned=is_pinned if is_pinned is not None else False,
+        is_available=is_available if is_available is not None else True,
+        client_id=client_id,
+        product_id=product.id if product else None,
+        stock_reason_id=int(stock_reason_id) if stock_reason_id else None,
+    )
+    return True, _menu_item_response(item)
+
+
+def handle_update_menu_item(user, payload, client_id):
+    item, _ = _resolve_menu_item(payload)
+    if not item:
+        raise ValidationError("Menu item not found")
+
+    stock_reason_id = payload.get("stock_reason_id") or payload.get("stockReasonId")
+    updated = svc_update_menu_item(
+        item_id=item.id,
+        name=payload.get("name"),
+        emoji=payload.get("emoji"),
+        price=payload.get("price"),
+        category=payload.get("category"),
+        is_pinned=_optional_bool(payload, "is_pinned", "isPinned"),
+        is_available=_optional_bool(payload, "is_available", "isAvailable"),
+        stock_reason_id=int(stock_reason_id) if stock_reason_id else None,
+        clear_stock_reason=bool(
+            payload.get("clear_stock_reason", payload.get("clearStockReason", False))
+        ),
+    )
+    return True, _menu_item_response(updated)
+
+
+def handle_delete_menu_item(user, payload, client_id):
+    item, ref = _resolve_menu_item(payload)
+    if not item:
+        return False, {"menu_item_id": ref, "deleted": True}
+    svc_delete_menu_item(item_id=item.id)
+    return True, {"menu_item_id": item.id, "deleted": True}
+
+
+def handle_set_menu_item_ingredients(user, payload, client_id):
+    item, _ = _resolve_menu_item(payload)
+    if not item:
+        raise ValidationError("Menu item not found")
+    if "ingredients" not in payload or payload.get("ingredients") is None:
+        raise ValidationError("ingredients is required in payload")
+
+    raw_ingredients = payload.get("ingredients")
+    if not isinstance(raw_ingredients, list):
+        raise ValidationError("ingredients must be a list")
+
+    rows = []
+    for entry in raw_ingredients:
+        if not isinstance(entry, dict):
+            raise ValidationError("Each ingredient must be an object")
+        product_ref = (
+            entry.get("product_id")
+            or entry.get("productId")
+            or entry.get("product_client_id")
+            or entry.get("productClientId")
+        )
+        product = _resolve(Product, product_ref) if product_ref else None
+        if not product:
+            raise ValidationError("Ingredient product not found")
+        if entry.get("quantity") is None:
+            raise ValidationError("Ingredient quantity is required")
+        rows.append({
+            "product_id": product.id,
+            "quantity": entry.get("quantity"),
+            "client_id": entry.get("client_id") or entry.get("clientId"),
+        })
+
+    saved = svc_set_menu_item_ingredients(menu_item=item, ingredients=rows)
+    return True, {
+        "menu_item_id": item.id,
+        "ingredients": [
+            {
+                "product_id": ing.product_id,
+                "quantity": float(ing.quantity),
+                "client_id": str(ing.client_id) if ing.client_id else None,
+            }
+            for ing in saved
+        ],
+    }
 
 
 def handle_add_stock_from_expense(user, payload, client_id):

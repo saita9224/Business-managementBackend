@@ -190,3 +190,49 @@ class CashPositionSummaryType:
     closing_cash:        Optional[Decimal]
     variance:            Optional[Decimal]
     out_by_category:     List[CashCategoryBreakdownType]
+
+
+# ======================================================
+# PROFIT & LOSS REPORT
+# ======================================================
+
+@strawberry.type
+class ProfitLossDailyBreakdownType:
+    date:           date
+    revenue:        Decimal
+    cogs:           Decimal
+    gross_profit:   Decimal
+    inventory_loss: Decimal
+
+
+@strawberry.type
+class InventoryLossReasonBreakdownType:
+    reason_code:       Optional[str]
+    reason_name:       Optional[str]
+    category:          Optional[str]
+    total_loss:        Decimal
+    movement_count:    int
+    uncosted_quantity: Decimal
+
+
+@strawberry.type
+class ProfitLossSummaryType:
+    sales_revenue:                          Decimal
+    refund_revenue:                         Decimal
+    net_revenue:                            Decimal
+    sales_cogs:                             Decimal
+    refund_cogs:                            Decimal
+    net_cogs:                               Decimal
+    gross_profit:                           Decimal
+    inventory_loss_total:                   Decimal
+    gross_profit_after_inventory_losses:    Decimal
+    inventory_purchases:                    Decimal
+    operating_expenses:                     Decimal
+    payroll_total:                          Decimal
+    net_profit:                             Decimal
+    gross_margin_percent:                   Optional[Decimal]
+    receipts_with_zero_cogs:                int
+    uncosted_revenue:                       Decimal
+    uncosted_loss_quantity:                 Decimal
+    inventory_loss_breakdown:               List[InventoryLossReasonBreakdownType]
+    daily_breakdown:                        List[ProfitLossDailyBreakdownType]
