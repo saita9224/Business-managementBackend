@@ -26,6 +26,14 @@ def _get_current_business(info: Info) -> Optional[Business]:
     if isinstance(tenant, Business) and tenant.schema_name != "public":
         return tenant
 
+    # JWTMiddleware activates the tenant via connection.set_schema(),
+    # which sets connection.tenant to a FakeTenant (not a Business).
+    # Fall back to resolving the real Business row from the active
+    # schema name so JWT-authenticated requests still get business data.
+    schema_name = getattr(connection, "schema_name", None)
+    if schema_name and schema_name != "public":
+        return Business.objects.filter(schema_name=schema_name).first()
+
     return None
 
 
