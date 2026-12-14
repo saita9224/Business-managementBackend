@@ -14,7 +14,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 
 from employees.models import Employee
-from inventory.models import StockMovement
+from inventory.models import StockMovement, StockMovementReason
 
 from .models import (
     MenuItem,
@@ -83,6 +83,39 @@ def _linked_recipes(reason):
     return candidates
 
 
+def _net_usage(movements, return_movements=None):
+    """
+    Aggregate OUT movements into per-product usage, netting kitchen balance
+    returns (IN movements linked via balance_return_for) so inference uses
+    net consumption. Returns (usage, products_map, movement_ids).
+    """
+    usage = defaultdict(Decimal)
+    products_map = {}
+    movement_ids = []
+
+    for movement in movements:
+        if movement.movement_type != StockMovement.OUT:
+            raise ValidationError("Only OUT stock movements can be reconciled.")
+        movement_ids.append(movement.id)
+        usage[movement.product_id] += _dec(movement.quantity)
+        products_map[movement.product_id] = movement.product
+
+    if return_movements:
+        for movement in return_movements:
+            if movement.movement_type != StockMovement.IN:
+                continue
+            pid = movement.product_id
+            net = usage.get(pid, Decimal("0")) - _dec(movement.quantity)
+            if net <= 0:
+                usage.pop(pid, None)
+            else:
+                usage[pid] = net
+
+    if not usage:
+        raise ValidationError("No stock usage found for reconciliation.")
+    return usage, products_map, movement_ids
+
+
 def infer_sales_from_stock_usage(
     *,
     reason,
@@ -100,32 +133,7 @@ def infer_sales_from_stock_usage(
     differ we average the implied revenue/quantity and mark the result as
     ambiguous so the caller can save with a variance warning.
     """
-    usage = defaultdict(Decimal)
-    products_map = {}
-    movement_ids = []
-
-    for movement in movements:
-        if movement.movement_type != StockMovement.OUT:
-            raise ValidationError("Only OUT stock movements can be reconciled.")
-        movement_ids.append(movement.id)
-        usage[movement.product_id] += _dec(movement.quantity)
-        products_map[movement.product_id] = movement.product
-
-    # Kitchen balance returns (IN movements linked via balance_return_for)
-    # offset the issued-but-unused stock so inference uses net consumption.
-    if return_movements:
-        for movement in return_movements:
-            if movement.movement_type != StockMovement.IN:
-                continue
-            pid = movement.product_id
-            net = usage.get(pid, Decimal("0")) - _dec(movement.quantity)
-            if net <= 0:
-                usage.pop(pid, None)
-            else:
-                usage[pid] = net
-
-    if not usage:
-        raise ValidationError("No stock usage found for reconciliation.")
+    usage, products_map, movement_ids = _net_usage(movements, return_movements)
 
     candidates = _linked_recipes(reason)
     if not candidates:
@@ -211,25 +219,9 @@ def _infer_from_usage(
         assumed = True
         ambiguous = True
 
-    implied_cogs = Decimal("0.00")
-    uncosted_products = []
-    usage_rows = []
-    for product_id, quantity in usage.items():
-        product = products_map[product_id]
-        cost = _dec(product.cost_per_unit)
-        extended = _money(quantity * cost)
-        implied_cogs += extended
-        if product.cost_per_unit is None and quantity > 0:
-            uncosted_products.append(product.name)
-        usage_rows.append({
-            "product_id": product_id,
-            "name": product.name,
-            "unit": product.unit,
-            "quantity": _qty(quantity),
-            "cost_per_unit": _money(product.cost_per_unit) if product.cost_per_unit is not None else None,
-            "extended_cost": extended,
-        })
-    implied_cogs = _money(implied_cogs)
+    implied_cogs, uncosted_products, usage_rows = _usage_rows_and_cogs(
+        usage, products_map
+    )
 
     inferred_items = [
         {
@@ -251,7 +243,7 @@ def _infer_from_usage(
         "reason_id": reason.id,
         "reason_code": reason.code,
         "movement_ids": movement_ids,
-        "usage": sorted(usage_rows, key=lambda row: row["name"]),
+        "usage": usage_rows,
         "inferred_items": inferred_items,
         "estimated_revenue": estimated_revenue,
         "estimated_quantity": estimated_quantity,
@@ -262,6 +254,270 @@ def _infer_from_usage(
         "variance": variance,
         "uncosted_products": uncosted_products,
     }
+
+
+def _usage_rows_and_cogs(usage, products_map):
+    """
+    Build the stock-usage report rows and total implied COGS for a net
+    usage map. Returns (implied_cogs, uncosted_products, usage_rows).
+    """
+    implied_cogs = Decimal("0.00")
+    uncosted_products = []
+    usage_rows = []
+    for product_id, quantity in usage.items():
+        product = products_map[product_id]
+        cost = _dec(product.cost_per_unit)
+        extended = _money(quantity * cost)
+        implied_cogs += extended
+        if product.cost_per_unit is None and quantity > 0:
+            uncosted_products.append(product.name)
+        usage_rows.append({
+            "product_id": product_id,
+            "name": product.name,
+            "unit": product.unit,
+            "quantity": _qty(quantity),
+            "cost_per_unit": _money(product.cost_per_unit) if product.cost_per_unit is not None else None,
+            "extended_cost": extended,
+        })
+    return (
+        _money(implied_cogs),
+        uncosted_products,
+        sorted(usage_rows, key=lambda row: row["name"]),
+    )
+
+
+# ============================================================
+# AUTO MODE (all sale-related reasons)
+# ============================================================
+
+def _direct_reason_matches(menu_item, reason):
+    """
+    A direct-product menu item stamps its stock movements with its
+    stock_reason override, falling back to the SALE system reason when the
+    override is unset, inactive, or not valid for stock OUT (mirrors
+    POS.services._resolve_reason_obj).
+    """
+    override = menu_item.stock_reason
+    if override is not None and override.is_active and override.applies_to_out:
+        return override.id == reason.id
+    return reason.code == StockMovement.SALE
+
+
+def _direct_menu_items(used_product_ids):
+    if not used_product_ids:
+        return []
+    return list(
+        MenuItem.objects
+        .filter(product_id__in=used_product_ids, is_available=True)
+        .select_related("product", "stock_reason")
+    )
+
+
+def _infer_recipe_group(*, reason, usage, products_map, movement_ids, actual_total=None):
+    candidates = _linked_recipes(reason)
+    if not candidates:
+        raise ValidationError(
+            f"No recipe menu items are linked to stock reason '{reason.code}'."
+        )
+    return _infer_from_usage(
+        reason=reason,
+        usage=usage,
+        products_map=products_map,
+        movement_ids=movement_ids,
+        candidates=candidates,
+        actual_total=actual_total,
+    )
+
+
+def _infer_direct_group(*, reason, usage, products_map, movement_ids, actual_total=None):
+    """
+    Direct-sale inference: each used product maps 1:1 to the menu item whose
+    linked product it is (MenuItem.product is OneToOne), so quantity and
+    revenue are exact — no recipe averaging.
+    """
+    used_product_ids = set(usage.keys())
+    by_product = {}
+    for menu_item in _direct_menu_items(used_product_ids):
+        if _direct_reason_matches(menu_item, reason):
+            by_product[menu_item.product_id] = menu_item
+
+    inferred_items = []
+    estimated_revenue = Decimal("0")
+    unmatched = []
+    for product_id, quantity in usage.items():
+        menu_item = by_product.get(product_id)
+        if menu_item is None:
+            unmatched.append(products_map[product_id].name)
+            continue
+        price = _money(_dec(menu_item.price))
+        line_total = _money(quantity * price)
+        estimated_revenue += line_total
+        inferred_items.append({
+            "menu_item_id": menu_item.id,
+            "name": menu_item.name,
+            "quantity": _qty(quantity),
+            "price": price,
+            "line_total": line_total,
+            "assumed": False,
+        })
+
+    if unmatched:
+        raise ValidationError(
+            f"No direct-sale menu item is linked to product(s) "
+            f"{', '.join(sorted(unmatched))} for stock reason '{reason.code}'."
+        )
+
+    implied_cogs, uncosted_products, usage_rows = _usage_rows_and_cogs(
+        usage, products_map
+    )
+    estimated_revenue = _money(estimated_revenue)
+    estimated_quantity = _qty(sum(usage.values(), Decimal("0")))
+    variance = None
+    if actual_total is not None:
+        variance = _money(estimated_revenue - _money(actual_total))
+
+    return {
+        "reason_id": reason.id,
+        "reason_code": reason.code,
+        "movement_ids": movement_ids,
+        "usage": usage_rows,
+        "inferred_items": inferred_items,
+        "estimated_revenue": estimated_revenue,
+        "estimated_quantity": estimated_quantity,
+        "implied_cogs": implied_cogs,
+        "assumed": False,
+        "ambiguous": False,
+        "invariant": True,
+        "variance": variance,
+        "uncosted_products": uncosted_products,
+    }
+
+
+def _infer_reason_group(*, reason, movements, return_movements=None, actual_total=None):
+    """
+    Infer sales for one stock reason's movements, honouring its
+    consumption_type: RECIPE -> linked recipes, DIRECT -> direct product
+    menu items, MIXED -> try recipes first, then direct.
+    """
+    usage, products_map, movement_ids = _net_usage(movements, return_movements)
+    ctype = getattr(reason, "consumption_type", "MIXED") or "MIXED"
+
+    if ctype == "DIRECT":
+        return _infer_direct_group(
+            reason=reason, usage=usage, products_map=products_map,
+            movement_ids=movement_ids, actual_total=actual_total,
+        )
+    if ctype == "RECIPE":
+        return _infer_recipe_group(
+            reason=reason, usage=usage, products_map=products_map,
+            movement_ids=movement_ids, actual_total=actual_total,
+        )
+
+    try:
+        return _infer_recipe_group(
+            reason=reason, usage=usage, products_map=products_map,
+            movement_ids=movement_ids, actual_total=actual_total,
+        )
+    except ValidationError as recipe_error:
+        try:
+            return _infer_direct_group(
+                reason=reason, usage=usage, products_map=products_map,
+                movement_ids=movement_ids, actual_total=actual_total,
+            )
+        except ValidationError:
+            raise ValidationError(
+                f"Stock usage for reason '{reason.code}' matches neither its "
+                f"recipes nor its direct products. Recipe match failed: "
+                f"{recipe_error}"
+            )
+
+
+def _merge_inferences(results, actual_total=None):
+    """
+    Merge per-reason inference results into one sale-level result. Revenue
+    and COGS are summed; variance is computed once against the entered total.
+    """
+    usage_by_product = {}
+    inferred_items = []
+    uncosted_products = []
+    movement_ids = []
+    implied_cogs = Decimal("0.00")
+    estimated_revenue = Decimal("0")
+    estimated_quantity = Decimal("0")
+
+    for result in results:
+        implied_cogs += result["implied_cogs"]
+        estimated_revenue += result["estimated_revenue"]
+        estimated_quantity += result["estimated_quantity"]
+        movement_ids.extend(result["movement_ids"])
+        inferred_items.extend(result["inferred_items"])
+        for name in result["uncosted_products"]:
+            if name not in uncosted_products:
+                uncosted_products.append(name)
+        for row in result["usage"]:
+            pid = row["product_id"]
+            if pid in usage_by_product:
+                existing = usage_by_product[pid]
+                existing["quantity"] += row["quantity"]
+                existing["extended_cost"] += row["extended_cost"]
+            else:
+                usage_by_product[pid] = dict(row)
+
+    usage_rows = sorted(usage_by_product.values(), key=lambda row: row["name"])
+    estimated_revenue = _money(estimated_revenue)
+    variance = None
+    if actual_total is not None:
+        variance = _money(estimated_revenue - _money(actual_total))
+
+    return {
+        "reason_id": None,
+        "reason_code": "AUTO",
+        "movement_ids": movement_ids,
+        "usage": usage_rows,
+        "inferred_items": inferred_items,
+        "estimated_revenue": estimated_revenue,
+        "estimated_quantity": _qty(estimated_quantity),
+        "implied_cogs": _money(implied_cogs),
+        "assumed": any(r["assumed"] for r in results),
+        "ambiguous": any(r["ambiguous"] for r in results),
+        "invariant": all(r["invariant"] for r in results),
+        "variance": variance,
+        "uncosted_products": uncosted_products,
+    }
+
+
+def infer_sales_auto(*, movements, reasons, actual_total=None, return_movements=None):
+    """
+    Auto-mode inference: group OUT movements by stock reason, infer sales
+    per reason (RECIPE/DIRECT/MIXED), and merge into one sale-level result.
+    `reasons` maps reason_id -> StockMovementReason for the movements.
+    """
+    groups = defaultdict(list)
+    for movement in movements:
+        groups[movement.reason_id].append(movement)
+
+    returns_by_reason = defaultdict(list)
+    for movement in return_movements or []:
+        if movement.balance_return_for_id:
+            returns_by_reason[movement.balance_return_for_id].append(movement)
+
+    results = []
+    for reason_id, group_movements in groups.items():
+        reason = reasons.get(reason_id)
+        if reason is None:
+            raise ValidationError(
+                "Stock movements must use a sale-related stock reason."
+            )
+        results.append(_infer_reason_group(
+            reason=reason,
+            movements=group_movements,
+            return_movements=returns_by_reason.get(reason_id, []),
+            actual_total=None,
+        ))
+
+    if not results:
+        raise ValidationError("No stock usage found for reconciliation.")
+    return _merge_inferences(results, actual_total=actual_total)
 
 
 def get_unreconciled_usage(
@@ -275,6 +531,9 @@ def get_unreconciled_usage(
     OUT movements that have not been attached to a POS receipt yet. POS order
     deductions are stamped with receipt/order_item, so receipt__isnull keeps
     them out of the kitchen-usage pool.
+
+    When neither `reason` nor `movement_ids` is given, auto mode reconciles
+    every active sale-related OUT reason (DIRECT + RECIPE + MIXED).
     """
     qs = (
         StockMovement.objects
@@ -300,7 +559,12 @@ def get_unreconciled_usage(
             )
         qs = qs.filter(reason=reason)
     else:
-        raise ValidationError("Provide stock_reason_id or stock_movement_ids.")
+        # Auto mode: every active sale-related OUT reason.
+        qs = qs.filter(
+            reason__is_sale_related=True,
+            reason__is_active=True,
+            reason__applies_to_out=True,
+        )
 
     if occurred_after is not None:
         qs = qs.filter(occurred_at__gte=occurred_after)
@@ -391,7 +655,19 @@ def submit_non_pos_sale(
         occurred_after=occurred_after,
         occurred_before=occurred_before,
     )
-    reason = _resolve_reason(movements, reason=stock_reason)
+    auto_mode = stock_reason is None and not stock_movement_ids
+
+    if auto_mode:
+        reason_ids = {m.reason_id for m in movements if m.reason_id}
+        reasons = {
+            r.id: r
+            for r in StockMovementReason.objects.filter(id__in=reason_ids)
+        }
+        reason = None
+    else:
+        reason = _resolve_reason(movements, reason=stock_reason)
+        reason_ids = {reason.id}
+        reasons = {reason.id: reason}
 
     occ_times = [m.occurred_at for m in movements if m.occurred_at]
     return_movements = []
@@ -401,20 +677,28 @@ def submit_non_pos_sale(
             StockMovement.objects
             .filter(
                 movement_type=StockMovement.IN,
-                balance_return_for=reason,
+                balance_return_for_id__in=reason_ids,
                 receipt__isnull=True,
                 occurred_at__gte=lo,
                 occurred_at__lte=hi,
             )
-            .select_related("product")
+            .select_related("product", "balance_return_for")
         )
 
-    inference = infer_sales_from_stock_usage(
-        reason=reason,
-        movements=movements,
-        actual_total=net_total,
-        return_movements=return_movements,
-    )
+    if auto_mode:
+        inference = infer_sales_auto(
+            movements=movements,
+            reasons=reasons,
+            actual_total=net_total,
+            return_movements=return_movements,
+        )
+    else:
+        inference = infer_sales_from_stock_usage(
+            reason=reason,
+            movements=movements,
+            actual_total=net_total,
+            return_movements=return_movements,
+        )
 
     variance = inference.get("variance")
     if variance is not None and abs(variance) > TWO and not allow_variance:
@@ -479,7 +763,7 @@ def submit_non_pos_sale(
             product=product,
             quantity=row["quantity"],
             deducted_from_inventory=False,
-            notes=f"Linked stock usage ({reason.code})",
+            notes=f"Linked stock usage ({reason.code if reason else 'AUTO'})",
             performed_by=created_by,
             menu_item=None,
             order_item=order_item,

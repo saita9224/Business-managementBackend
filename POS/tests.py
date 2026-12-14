@@ -8,7 +8,11 @@ from django.test import SimpleTestCase
 from inventory.models import StockMovement
 
 from .models import Receipt
-from .non_pos import _infer_from_usage, infer_sales_from_stock_usage
+from .non_pos import (
+    _infer_from_usage,
+    infer_sales_auto,
+    infer_sales_from_stock_usage,
+)
 from .services import (
     _reason_consumption_rows,
     add_menu_order_item,
@@ -335,3 +339,142 @@ class NonPosInferenceTests(SimpleTestCase):
         self.assertEqual(result["estimated_revenue"], Decimal("18000.00"))
         self.assertEqual(result["implied_cogs"], Decimal("4500.00"))
         self.assertEqual(result["variance"], Decimal("0.00"))
+
+
+class NonPosAutoInferenceTests(SimpleTestCase):
+    def _movement(self, mid, reason_id, product_id, qty, product):
+        return SimpleNamespace(
+            id=mid,
+            reason_id=reason_id,
+            movement_type=StockMovement.OUT,
+            product_id=product_id,
+            quantity=Decimal(str(qty)),
+            product=product,
+        )
+
+    def _reason(self, rid, code, ctype):
+        return SimpleNamespace(id=rid, code=code, consumption_type=ctype)
+
+    def _products(self):
+        return {
+            1: SimpleNamespace(
+                name="Meat", unit="kg", cost_per_unit=Decimal("300.00")
+            ),
+            2: SimpleNamespace(
+                name="Soda", unit="pcs", cost_per_unit=Decimal("50.00")
+            ),
+        }
+
+    def _recipe_candidate(self):
+        return {
+            "menu_item": SimpleNamespace(id=10),
+            "name": "Mix",
+            "price": Decimal("150"),
+            "ingredients": {1: Decimal("0.125")},
+        }
+
+    def _soda_item(self, stock_reason=None):
+        return SimpleNamespace(
+            id=20,
+            product_id=2,
+            name="Soda",
+            price=Decimal("50"),
+            stock_reason=stock_reason,
+        )
+
+    def test_auto_mode_merges_recipe_and_direct_reasons(self):
+        products = self._products()
+        reasons = {
+            1: self._reason(1, "KITCHEN", "RECIPE"),
+            2: self._reason(2, "SALE", "DIRECT"),
+        }
+        movements = [
+            self._movement(1, 1, 1, "20", products[1]),
+            self._movement(2, 2, 2, "10", products[2]),
+        ]
+
+        def linked_recipes(reason):
+            return [self._recipe_candidate()] if reason.id == 1 else []
+
+        with patch("POS.non_pos._linked_recipes", side_effect=linked_recipes), \
+                patch("POS.non_pos._direct_menu_items", return_value=[self._soda_item()]):
+            result = infer_sales_auto(
+                movements=movements,
+                reasons=reasons,
+                actual_total=Decimal("24500"),
+            )
+
+        # Recipe: 20kg / 0.125 = 160 Mix @ 150 = 24000.
+        # Direct: 10 Soda @ 50 = 500. Total 24500, COGS 6000 + 500.
+        self.assertEqual(result["estimated_revenue"], Decimal("24500.00"))
+        self.assertEqual(result["implied_cogs"], Decimal("6500.00"))
+        self.assertEqual(result["variance"], Decimal("0.00"))
+        self.assertEqual(len(result["inferred_items"]), 2)
+        self.assertEqual(len(result["usage"]), 2)
+        self.assertTrue(result["invariant"])
+        self.assertFalse(result["ambiguous"])
+
+    def test_auto_mode_nets_balance_returns_per_reason(self):
+        products = self._products()
+        reasons = {
+            1: self._reason(1, "KITCHEN", "RECIPE"),
+            2: self._reason(2, "SALE", "DIRECT"),
+        }
+        movements = [
+            self._movement(1, 1, 1, "20", products[1]),
+            self._movement(2, 2, 2, "10", products[2]),
+        ]
+        balance_return = SimpleNamespace(
+            id=3,
+            movement_type=StockMovement.IN,
+            product_id=1,
+            quantity=Decimal("5"),
+            product=products[1],
+            balance_return_for_id=1,
+        )
+
+        def linked_recipes(reason):
+            return [self._recipe_candidate()] if reason.id == 1 else []
+
+        with patch("POS.non_pos._linked_recipes", side_effect=linked_recipes), \
+                patch("POS.non_pos._direct_menu_items", return_value=[self._soda_item()]):
+            result = infer_sales_auto(
+                movements=movements,
+                reasons=reasons,
+                actual_total=Decimal("18500"),
+                return_movements=[balance_return],
+            )
+
+        # 20kg - 5kg returned = 15kg -> 120 Mix @ 150 = 18000; + 500 Soda.
+        self.assertEqual(result["estimated_revenue"], Decimal("18500.00"))
+        self.assertEqual(result["implied_cogs"], Decimal("5000.00"))
+        self.assertEqual(result["variance"], Decimal("0.00"))
+
+    def test_auto_mode_mixed_reason_falls_back_to_direct(self):
+        products = self._products()
+        reasons = {3: self._reason(3, "BAR", "MIXED")}
+        movements = [self._movement(1, 3, 2, "10", products[2])]
+        override = SimpleNamespace(id=3, is_active=True, applies_to_out=True)
+
+        with patch("POS.non_pos._linked_recipes", return_value=[]), \
+                patch("POS.non_pos._direct_menu_items", return_value=[self._soda_item(override)]):
+            result = infer_sales_auto(
+                movements=movements,
+                reasons=reasons,
+                actual_total=Decimal("500"),
+            )
+
+        self.assertEqual(result["estimated_revenue"], Decimal("500.00"))
+        self.assertEqual(result["variance"], Decimal("0.00"))
+
+    def test_auto_mode_unmatched_direct_product_raises(self):
+        products = self._products()
+        products[9] = SimpleNamespace(
+            name="Mystery", unit="pcs", cost_per_unit=Decimal("10.00")
+        )
+        reasons = {2: self._reason(2, "SALE", "DIRECT")}
+        movements = [self._movement(1, 2, 9, "3", products[9])]
+
+        with patch("POS.non_pos._direct_menu_items", return_value=[]):
+            with self.assertRaises(ValidationError):
+                infer_sales_auto(movements=movements, reasons=reasons)
