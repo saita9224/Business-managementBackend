@@ -9,7 +9,7 @@ from graphql import GraphQLError
 from asgiref.sync import sync_to_async
 
 from employees.decorators import permission_required
-from inventory.models import Product
+from inventory.models import Product, StockMovementReason
 
 from .models import Receipt, Order, POSSession, CreditAccount, MenuItem, CashMovement
 from .services import (
@@ -34,6 +34,7 @@ from .services import (
     set_menu_item_ingredients as svc_set_menu_item_ingredients,
     record_cash_movement    as svc_record_cash_movement,
 )
+from .non_pos import submit_non_pos_sale as svc_submit_non_pos_sale
 from .types import (
     POSSessionType,
     ReceiptType,
@@ -45,6 +46,9 @@ from .types import (
     MenuItemType,
     MenuItemIngredientType,
     CashMovementType,
+    NonPosSaleResultType,
+    NonPosInferredItemType,
+    NonPosStockUsageType,
 )
 
 
@@ -58,6 +62,44 @@ def _fetch_receipt(pk: int) -> Receipt:
             "refunded_by",
         )
         .get(pk=pk)
+    )
+
+
+def _non_pos_result(result) -> NonPosSaleResultType:
+    inference = result["inference"]
+    return NonPosSaleResultType(
+        receipt=result["receipt"],
+        estimated_revenue=inference["estimated_revenue"],
+        estimated_quantity=inference["estimated_quantity"],
+        implied_cogs=inference["implied_cogs"],
+        variance=inference.get("variance"),
+        assumed=inference["assumed"],
+        ambiguous=inference["ambiguous"],
+        invariant=inference["invariant"],
+        uncosted_products=inference["uncosted_products"],
+        inferred_items=[
+            NonPosInferredItemType(
+                menu_item_id=item["menu_item_id"],
+                name=item["name"],
+                quantity=item["quantity"],
+                price=item["price"],
+                line_total=item["line_total"],
+                assumed=item["assumed"],
+            )
+            for item in inference["inferred_items"]
+        ],
+        stock_usage=[
+            NonPosStockUsageType(
+                product_id=row["product_id"],
+                name=row["name"],
+                unit=row["unit"],
+                quantity=row["quantity"],
+                cost_per_unit=row["cost_per_unit"],
+                extended_cost=row["extended_cost"],
+            )
+            for row in inference["usage"]
+        ],
+        already_existed=result["already_existed"],
     )
 
 
@@ -122,6 +164,21 @@ class SubmitPosOrderInput:
     table_note:       str   = ""
     client_id:        Optional[str] = None
     order_client_id:  Optional[str] = None
+
+
+@strawberry.input
+class SubmitNonPosSaleInput:
+    session_id:         Optional[strawberry.ID] = None
+    total_amount:       float
+    stock_reason_id:    Optional[strawberry.ID] = None
+    stock_movement_ids: Optional[list[strawberry.ID]] = None
+    occurred_after:     Optional[datetime] = None
+    occurred_before:    Optional[datetime] = None
+    discount:           float = 0.0
+    table_note:         str   = ""
+    client_id:          Optional[str] = None
+    order_client_id:    Optional[str] = None
+    allow_variance:     bool  = True
 
 
 @strawberry.input
@@ -435,6 +492,54 @@ class POSMutation:
             raise GraphQLError("Active session not found.")
         except Receipt.DoesNotExist:
             raise GraphQLError("Receipt not found.")
+        except GraphQLError:
+            raise
+        except Exception as e:
+            raise GraphQLError(str(e))
+
+    # ── NON-POS SALE ─────────────────────────────────────
+
+    @strawberry.mutation
+    @permission_required("pos.create_order")
+    async def submit_non_pos_sale(
+        self, info: Info, input: SubmitNonPosSaleInput
+    ) -> NonPosSaleResultType:
+        user = info.context.user
+        try:
+            if input.session_id is None:
+                raise GraphQLError("session_id is required.")
+            session = await sync_to_async(
+                POSSession.objects.select_related("employee").get
+            )(pk=int(input.session_id), is_active=True)
+
+            stock_reason = None
+            if input.stock_reason_id is not None:
+                stock_reason = await sync_to_async(
+                    StockMovementReason.objects.get
+                )(pk=int(input.stock_reason_id))
+
+            result = await sync_to_async(svc_submit_non_pos_sale)(
+                session=session,
+                created_by=user,
+                total_amount=input.total_amount,
+                stock_reason=stock_reason,
+                stock_movement_ids=(
+                    [int(mid) for mid in input.stock_movement_ids]
+                    if input.stock_movement_ids else None
+                ),
+                occurred_after=input.occurred_after,
+                occurred_before=input.occurred_before,
+                discount=input.discount,
+                table_note=input.table_note,
+                client_id=input.client_id,
+                order_client_id=input.order_client_id,
+                allow_variance=input.allow_variance,
+            )
+            return _non_pos_result(result)
+        except POSSession.DoesNotExist:
+            raise GraphQLError("Active session not found.")
+        except StockMovementReason.DoesNotExist:
+            raise GraphQLError("Stock reason not found.")
         except GraphQLError:
             raise
         except Exception as e:

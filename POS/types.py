@@ -326,3 +326,39 @@ class CashMovementType:
         if not self.recorded_by_id:
             return None
         return await sync_to_async(lambda: self.recorded_by)()
+
+
+@strawberry.type
+class NonPosInferredItemType:
+    menu_item_id: strawberry.ID
+    name: str
+    quantity: Decimal
+    price: Decimal
+    line_total: Decimal
+    assumed: bool
+
+
+@strawberry.type
+class NonPosStockUsageType:
+    product_id: strawberry.ID
+    name: str
+    unit: str
+    quantity: Decimal
+    cost_per_unit: Optional[Decimal]
+    extended_cost: Decimal
+
+
+@strawberry.type
+class NonPosSaleResultType:
+    receipt: ReceiptType
+    estimated_revenue: Decimal
+    estimated_quantity: Decimal
+    implied_cogs: Decimal
+    variance: Optional[Decimal]
+    assumed: bool
+    ambiguous: bool
+    invariant: bool
+    uncosted_products: List[str]
+    inferred_items: List[NonPosInferredItemType]
+    stock_usage: List[NonPosStockUsageType]
+    already_existed: bool

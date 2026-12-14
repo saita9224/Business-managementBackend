@@ -106,6 +106,7 @@ class AddStockInput:
     group_id:           Optional[str] = None
     client_id:          Optional[str] = None
     packaging:          Optional[str] = None
+    balance_return_for_reason_id: Optional[strawberry.ID] = None
     occurred_at:        Optional[datetime] = None
 
 
@@ -497,6 +498,15 @@ class InventoryMutation:
 
         expense_item_id = int(input.expense_item_id) if input.expense_item_id else None
 
+        balance_return_for = None
+        if input.balance_return_for_reason_id is not None:
+            try:
+                balance_return_for = await sync_to_async(
+                    StockMovementReason.objects.get
+                )(pk=input.balance_return_for_reason_id)
+            except StockMovementReason.DoesNotExist:
+                raise GraphQLError("balance_return_for reason not found")
+
         try:
             movement, _ = await sync_to_async(add_stock_service)(
                 product=product,
@@ -509,6 +519,7 @@ class InventoryMutation:
                 performed_by=employee,
                 client_id=input.client_id,
                 packaging=input.packaging,
+                balance_return_for=balance_return_for,
                 occurred_at=input.occurred_at,
             )
             return movement

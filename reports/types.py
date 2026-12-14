@@ -236,3 +236,65 @@ class ProfitLossSummaryType:
     uncosted_loss_quantity:                 Decimal
     inventory_loss_breakdown:               List[InventoryLossReasonBreakdownType]
     daily_breakdown:                        List[ProfitLossDailyBreakdownType]
+
+
+# ======================================================
+# POS VARIANCE / STOCK HEALTH REPORT
+# ======================================================
+
+@strawberry.type
+class PosVarianceProductType:
+    product_id:            strawberry.ID
+    product_name:          str
+    unit:                  str
+    pos_implied_qty:       Decimal
+    inventory_deducted_qty: Decimal
+    variance_qty:          Decimal
+    cost_per_unit:         Optional[Decimal]
+    pos_implied_cost:      Decimal
+    inventory_cost:        Decimal
+    variance_cost:         Decimal
+    not_deducted_movements: int
+    status:                str
+
+
+@strawberry.type
+class PosVarianceReasonType:
+    reason_id:        Optional[strawberry.ID]
+    reason_code:      Optional[str]
+    reason_name:      Optional[str]
+    pos_menu_items:   int
+    manual_out_qty:   Decimal
+    manual_out_cost:  Decimal
+    status:           str
+
+
+@strawberry.type
+class PosHealthIssueType:
+    kind:            str
+    product_id:      Optional[strawberry.ID]
+    product_name:    Optional[str]
+    menu_item_id:    Optional[strawberry.ID]
+    menu_item_name:  Optional[str]
+    reason_code:     Optional[str]
+    receipt_number:  Optional[str]
+    quantity:        Optional[Decimal]
+    amount:          Optional[Decimal]
+    message:         str
+
+
+@strawberry.type
+class PosVarianceSummaryType:
+    pos_implied_qty:          Decimal
+    inventory_deducted_qty:   Decimal
+    variance_qty:             Decimal
+    pos_implied_cost:         Decimal
+    inventory_cost:           Decimal
+    variance_cost:            Decimal
+    uncosted_product_count:   int
+    zero_cogs_receipt_count:  int
+    unreconciled_movement_count: int
+    shared_reason_count:      int
+    product_rows:             List[PosVarianceProductType]
+    reason_rows:              List[PosVarianceReasonType]
+    issues:                   List[PosHealthIssueType]

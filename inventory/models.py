@@ -400,6 +400,18 @@ class StockMovement(models.Model):
         help_text="Legacy reason code for backward compatibility"
     )
 
+    balance_return_for = models.ForeignKey(
+        StockMovementReason,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="balance_returns",
+        help_text=(
+            "For IN balance-return movements, the sale-related OUT reason "
+            "this return offsets (e.g. unused kitchen issue returned to stock)."
+        ),
+    )
+
     expense_item = models.ForeignKey(
         "expenses.ExpenseItem",
         null=True, blank=True,

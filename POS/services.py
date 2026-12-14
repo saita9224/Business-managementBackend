@@ -700,6 +700,11 @@ def submit_order(
                                 remaining_stock[product_id] = (
                                     available - movement.quantity
                                 )
+                                movement.receipt = receipt
+                                movement.order_item_id = item.id
+                                movement.save(
+                                    update_fields=["receipt", "order_item_id"]
+                                )
                                 deducted = True
                         except ValidationError as exc:
                             raise ValidationError(str(exc))
@@ -754,6 +759,11 @@ def submit_order(
                                 remaining_stock[product_id] = (
                                     available - movement.quantity
                                 )
+                                movement.receipt = receipt
+                                movement.order_item_id = item.id
+                                movement.save(
+                                    update_fields=["receipt", "order_item_id"]
+                                )
                                 deducted = True
                         except ValidationError as exc:
                             raise ValidationError(str(exc))
@@ -800,6 +810,9 @@ def submit_order(
                         remaining_stock[product_id] = (
                             available - movement.quantity
                         )
+                        movement.receipt = receipt
+                        movement.order_item_id = item.id
+                        movement.save(update_fields=["receipt", "order_item_id"])
                         inventory_deducted = True
                 except ValidationError as exc:
                     raise ValidationError(str(exc))
@@ -844,6 +857,7 @@ def submit_pos_order(
     table_note: str = "",
     client_id: str | None = None,
     order_client_id: str | None = None,
+    emit_stock: bool = True,
 ) -> Receipt:
     """
     Atomic POS submission: creates (or reuses a draft) receipt, one order,
@@ -935,7 +949,11 @@ def submit_pos_order(
                 client_id=entry.get("client_id"),
             )
 
-    return submit_order(receipt=receipt, performed_by=created_by)
+    return submit_order(
+        receipt=receipt,
+        performed_by=created_by,
+        emit_stock=emit_stock,
+    )
 
 
 # =============================== RECALL ORDER ===============================

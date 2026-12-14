@@ -5,7 +5,10 @@ from unittest.mock import Mock, patch
 from django.core.exceptions import ValidationError
 from django.test import SimpleTestCase
 
+from inventory.models import StockMovement
+
 from .models import Receipt
+from .non_pos import _infer_from_usage, infer_sales_from_stock_usage
 from .services import (
     _reason_consumption_rows,
     add_menu_order_item,
@@ -217,3 +220,118 @@ class POSDeleteDraftReceiptTests(SimpleTestCase):
             )
 
         receipt.delete.assert_not_called()
+
+
+class NonPosInferenceTests(SimpleTestCase):
+    def _reason(self):
+        return SimpleNamespace(id=1, code="KITCHEN")
+
+    def _products(self):
+        return {
+            1: SimpleNamespace(
+                name="Meat", unit="kg", cost_per_unit=Decimal("300.00")
+            )
+        }
+
+    def _candidate(self, item_id, name, price, meat_per_unit):
+        return {
+            "menu_item": SimpleNamespace(id=item_id),
+            "name": name,
+            "price": Decimal(str(price)),
+            "ingredients": {1: Decimal(str(meat_per_unit))},
+        }
+
+    def test_invariant_recipes_average_to_same_revenue(self):
+        usage = {1: Decimal("20")}
+        candidates = [
+            self._candidate(10, "Mix", 150, "0.125"),
+            self._candidate(11, "Fry", 200, "0.1666666666666667"),
+        ]
+
+        result = _infer_from_usage(
+            reason=self._reason(),
+            usage=usage,
+            products_map=self._products(),
+            movement_ids=[100],
+            candidates=candidates,
+            actual_total=Decimal("24000"),
+        )
+
+        self.assertTrue(result["invariant"])
+        self.assertFalse(result["ambiguous"])
+        self.assertTrue(result["assumed"])
+        self.assertEqual(result["estimated_revenue"], Decimal("24000.00"))
+        self.assertEqual(result["implied_cogs"], Decimal("6000.00"))
+        self.assertEqual(result["variance"], Decimal("0.00"))
+        self.assertEqual(len(result["inferred_items"]), 2)
+
+    def test_divergent_recipes_average_with_variance_warning(self):
+        usage = {1: Decimal("20")}
+        candidates = [
+            self._candidate(10, "Mix", 150, "0.125"),
+            self._candidate(11, "Fry", 300, "0.1666666666666667"),
+        ]
+
+        result = _infer_from_usage(
+            reason=self._reason(),
+            usage=usage,
+            products_map=self._products(),
+            movement_ids=[100],
+            candidates=candidates,
+            actual_total=Decimal("30000"),
+        )
+
+        self.assertFalse(result["invariant"])
+        self.assertTrue(result["ambiguous"])
+        self.assertTrue(result["assumed"])
+        self.assertEqual(result["estimated_revenue"], Decimal("30000.00"))
+        self.assertEqual(result["variance"], Decimal("0.00"))
+
+    def test_unmatched_usage_raises(self):
+        usage = {1: Decimal("20"), 2: Decimal("5")}
+        products = self._products()
+        products[2] = SimpleNamespace(
+            name="Oil", unit="L", cost_per_unit=Decimal("100.00")
+        )
+        candidates = [self._candidate(10, "Mix", 150, "0.125")]
+
+        with self.assertRaises(ValidationError):
+            _infer_from_usage(
+                reason=self._reason(),
+                usage=usage,
+                products_map=products,
+                movement_ids=[100],
+                candidates=candidates,
+            )
+
+    def test_balance_returns_reduce_usage_before_inference(self):
+        reason = self._reason()
+        product = self._products()[1]
+        out = SimpleNamespace(
+            id=1,
+            movement_type=StockMovement.OUT,
+            product_id=1,
+            quantity=Decimal("20"),
+            product=product,
+        )
+        balance_return = SimpleNamespace(
+            id=2,
+            movement_type=StockMovement.IN,
+            product_id=1,
+            quantity=Decimal("5"),
+            product=product,
+        )
+        candidates = [self._candidate(10, "Mix", 150, "0.125")]
+
+        with patch("POS.non_pos._linked_recipes", return_value=candidates):
+            result = infer_sales_from_stock_usage(
+                reason=reason,
+                movements=[out],
+                return_movements=[balance_return],
+                actual_total=Decimal("18000"),
+            )
+
+        # 20kg issued - 5kg returned = 15kg consumed -> 120 Mix @ 150.
+        self.assertEqual(result["estimated_revenue"], Decimal("18000.00"))
+        self.assertEqual(result["implied_cogs"], Decimal("4500.00"))
+        self.assertEqual(result["variance"], Decimal("0.00"))

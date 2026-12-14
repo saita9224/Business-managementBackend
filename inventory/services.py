@@ -261,6 +261,7 @@ def add_stock(
     notes:              str | None = None,
     client_id:          str | None = None,
     packaging:          str | None = None,
+    balance_return_for: StockMovementReason | None = None,
     occurred_at=None,
 ) -> tuple[StockMovement, bool]:
 
@@ -278,6 +279,20 @@ def add_stock(
         raise ValidationError(
             f"Reason '{reason_obj.code}' cannot be used for stock IN"
         )
+
+    if balance_return_for is not None:
+        if not isinstance(balance_return_for, StockMovementReason):
+            raise ValidationError(
+                "balance_return_for must be a stock movement reason"
+            )
+        if not balance_return_for.is_active:
+            raise ValidationError(
+                f"Reason '{balance_return_for.code}' is inactive"
+            )
+        if not balance_return_for.is_sale_related or not balance_return_for.applies_to_out:
+            raise ValidationError(
+                "balance_return_for must be a sale-related OUT reason"
+            )
 
     # Validate expense requirement
     if reason_obj.requires_expense and expense_item_id is None:
@@ -330,6 +345,7 @@ def add_stock(
         group_id=group_id,
         notes=notes,
         client_id=client_id,
+        balance_return_for=balance_return_for,
         occurred_at=occurred_dt or timezone.now(),
         is_backdated=is_backdated,
     )

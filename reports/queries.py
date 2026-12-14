@@ -36,6 +36,10 @@ from .types import (
     ProfitLossSummaryType,
     ProfitLossDailyBreakdownType,
     InventoryLossReasonBreakdownType,
+    PosVarianceSummaryType,
+    PosVarianceProductType,
+    PosVarianceReasonType,
+    PosHealthIssueType,
 )
 
 ZERO = Decimal("0.00")
@@ -469,6 +473,307 @@ class ReportQuery:
                 uncosted_loss_quantity=uncosted_loss_quantity.quantize(Decimal("0.001")),
                 inventory_loss_breakdown=inventory_loss_breakdown,
                 daily_breakdown=daily_breakdown,
+            )
+
+        return await sync_to_async(fetch)()
+
+
+    # ======================================================
+    # POS VARIANCE / STOCK HEALTH REPORT
+    # ======================================================
+
+    @strawberry.field
+    @permission_required("reports.view_sales")
+    async def pos_variance_report(
+        self,
+        info:       Info,
+        start_date: date,
+        end_date:   date,
+    ) -> PosVarianceSummaryType:
+
+        def fetch():
+            from POS.models import Receipt, POSStockMovement, OrderItem, MenuItem
+            from inventory.models import Product, StockMovement, StockMovementReason
+
+            start_dt, end_dt = _datetime_range(start_date, end_date)
+            receipt_statuses = [
+                Receipt.PENDING, Receipt.OPEN, Receipt.PAID,
+                Receipt.CREDIT, Receipt.REFUNDED,
+            ]
+
+            receipt_ids = list(
+                Receipt.objects
+                .filter(
+                    submitted_at__gte=start_dt,
+                    submitted_at__lt=end_dt,
+                    status__in=receipt_statuses,
+                )
+                .values_list("id", flat=True)
+            )
+
+            # Non-POS reconciliation receipts carry a single "Non-POS sale"
+            # price-override line; exclude them so POS variance only covers
+            # itemized POS sales.
+            non_pos_receipt_ids = set(
+                OrderItem.objects
+                .filter(
+                    order__receipt_id__in=receipt_ids,
+                    price_override_reason="Non-POS sale",
+                )
+                .values_list("order__receipt_id", flat=True)
+            )
+            pos_receipt_ids = [
+                rid for rid in receipt_ids if rid not in non_pos_receipt_ids
+            ]
+
+            implied_rows = (
+                POSStockMovement.objects
+                .filter(receipt_id__in=pos_receipt_ids)
+                .values("product_id")
+                .annotate(
+                    qty=Coalesce(Sum("quantity"), ZERO, output_field=DecimalField()),
+                    not_deducted=Count("id", filter=Q(deducted_from_inventory=False)),
+                )
+            )
+            implied_map = {row["product_id"]: row for row in implied_rows}
+
+            deducted_rows = (
+                StockMovement.objects
+                .filter(
+                    movement_type=StockMovement.OUT,
+                    receipt_id__in=pos_receipt_ids,
+                )
+                .values("product_id")
+                .annotate(
+                    qty=Coalesce(Sum("quantity"), ZERO, output_field=DecimalField())
+                )
+            )
+            deducted_map = {row["product_id"]: row["qty"] for row in deducted_rows}
+
+            product_ids = set(implied_map) | set(deducted_map)
+            products = {
+                p.id: p for p in Product.objects.filter(id__in=product_ids)
+            }
+
+            q3 = lambda v: Decimal(str(v or 0)).quantize(Decimal("0.001"))
+
+            product_rows = []
+            issues = []
+            total_implied_qty = Decimal("0")
+            total_deducted_qty = Decimal("0")
+            total_implied_cost = ZERO
+            total_deducted_cost = ZERO
+            uncosted_product_count = 0
+
+            for pid in product_ids:
+                product = products.get(pid)
+                implied_qty = q3(implied_map.get(pid, {}).get("qty", 0))
+                deducted_qty = q3(deducted_map.get(pid, 0))
+                not_deducted = implied_map.get(pid, {}).get("not_deducted", 0) or 0
+                variance_qty = (implied_qty - deducted_qty).quantize(Decimal("0.001"))
+                cost = product.cost_per_unit if product else None
+                implied_cost = _dec(implied_qty * cost) if cost is not None else ZERO
+                deducted_cost = _dec(deducted_qty * cost) if cost is not None else ZERO
+                variance_cost = _dec(implied_cost - deducted_cost)
+
+                total_implied_qty += implied_qty
+                total_deducted_qty += deducted_qty
+                total_implied_cost += implied_cost
+                total_deducted_cost += deducted_cost
+
+                if cost is None and implied_qty > 0:
+                    uncosted_product_count += 1
+
+                if abs(variance_qty) > Decimal("0.001"):
+                    status = "VARIANCE"
+                elif not_deducted > 0:
+                    status = "NOT_DEDUCTED"
+                elif cost is None and implied_qty > 0:
+                    status = "UN_COSTED"
+                else:
+                    status = "OK"
+
+                product_rows.append(PosVarianceProductType(
+                    product_id=pid,
+                    product_name=product.name if product else f"Product {pid}",
+                    unit=product.unit if product else "",
+                    pos_implied_qty=implied_qty,
+                    inventory_deducted_qty=deducted_qty,
+                    variance_qty=variance_qty,
+                    cost_per_unit=_dec(cost) if cost is not None else None,
+                    pos_implied_cost=implied_cost,
+                    inventory_cost=deducted_cost,
+                    variance_cost=variance_cost,
+                    not_deducted_movements=not_deducted,
+                    status=status,
+                ))
+
+            product_rows.sort(
+                key=lambda r: (abs(r.variance_cost), r.pos_implied_qty),
+                reverse=True,
+            )
+            product_rows = product_rows[:100]
+
+            for row in product_rows:
+                if row.status == "VARIANCE":
+                    issues.append(PosHealthIssueType(
+                        kind="STOCK_VARIANCE",
+                        product_id=row.product_id,
+                        product_name=row.product_name,
+                        quantity=row.variance_qty,
+                        amount=row.variance_cost,
+                        message=(
+                            f"POS implied {row.pos_implied_qty} {row.unit} but "
+                            f"inventory deducted {row.inventory_deducted_qty} "
+                            f"{row.unit} for {row.product_name}."
+                        ),
+                    ))
+                elif row.status == "UN_COSTED":
+                    issues.append(PosHealthIssueType(
+                        kind="UN_COSTED_PRODUCT",
+                        product_id=row.product_id,
+                        product_name=row.product_name,
+                        quantity=row.pos_implied_qty,
+                        message=(
+                            f"{row.product_name} has no cost_per_unit; COGS for "
+                            f"POS sales is understated."
+                        ),
+                    ))
+
+            zero_cogs_receipts = list(
+                Receipt.objects
+                .filter(id__in=pos_receipt_ids, total__gt=0, cogs=0)
+                .values_list("receipt_number", flat=True)[:20]
+            )
+            zero_cogs_count = Receipt.objects.filter(
+                id__in=pos_receipt_ids, total__gt=0, cogs=0
+            ).count()
+            for receipt_number in zero_cogs_receipts:
+                issues.append(PosHealthIssueType(
+                    kind="ZERO_COGS_RECEIPT",
+                    receipt_number=receipt_number,
+                    message=(
+                        "Receipt has revenue but zero COGS — check recipes, "
+                        "product costs, or stock reasons."
+                    ),
+                ))
+
+            # Unreconciled sale-related stock OUT (kitchen/manual usage not
+            # yet attached to any receipt).
+            manual_qs = (
+                StockMovement.objects
+                .filter(
+                    movement_type=StockMovement.OUT,
+                    receipt__isnull=True,
+                    occurred_at__gte=start_dt,
+                    occurred_at__lt=end_dt,
+                    reason__is_sale_related=True,
+                )
+                # POS deductions use group_id=str(receipt.id); legacy rows
+                # predate receipt stamping, so exclude those group ids here.
+                .exclude(group_id__in=[str(rid) for rid in receipt_ids])
+                .select_related("product", "reason")
+            )
+
+            reason_stats = {}
+            unreconciled_movement_count = 0
+            for sm in manual_qs.iterator():
+                reason = sm.reason
+                if reason is None:
+                    continue
+                unreconciled_movement_count += 1
+                qty = Decimal(str(sm.quantity or 0))
+                cost = sm.product.cost_per_unit
+                cost_val = _dec(qty * cost) if cost is not None else ZERO
+                stats = reason_stats.setdefault(
+                    reason.id,
+                    {
+                        "reason": reason,
+                        "qty": Decimal("0"),
+                        "cost": ZERO,
+                        "movements": 0,
+                        "uncosted_qty": Decimal("0"),
+                    },
+                )
+                stats["qty"] += qty
+                stats["cost"] += cost_val
+                stats["movements"] += 1
+                if cost is None:
+                    stats["uncosted_qty"] += qty
+
+            # Reasons used by POS menu items (stock_reason link).
+            pos_reason_counts = {
+                row["stock_reason_id"]: row["cnt"]
+                for row in (
+                    MenuItem.objects
+                    .filter(stock_reason__isnull=False, is_available=True)
+                    .values("stock_reason_id")
+                    .annotate(cnt=Count("id"))
+                )
+            }
+            all_reason_ids = set(reason_stats) | set(pos_reason_counts)
+            reason_objects = {
+                r.id: r
+                for r in StockMovementReason.objects.filter(id__in=all_reason_ids)
+            }
+
+            reason_rows = []
+            shared_reason_count = 0
+            for rid in all_reason_ids:
+                reason = reason_objects.get(rid) or reason_stats.get(rid, {}).get("reason")
+                if reason is None:
+                    continue
+                stats = reason_stats.get(rid, {})
+                manual_qty = q3(stats.get("qty", 0))
+                manual_cost = _dec(stats.get("cost", ZERO))
+                pos_items = pos_reason_counts.get(rid, 0)
+                if pos_items > 0 and manual_qty > 0:
+                    status = "SHARED"
+                    shared_reason_count += 1
+                elif pos_items > 0:
+                    status = "POS_ONLY"
+                else:
+                    status = "MANUAL_ONLY"
+                reason_rows.append(PosVarianceReasonType(
+                    reason_id=rid,
+                    reason_code=reason.code,
+                    reason_name=reason.name,
+                    pos_menu_items=pos_items,
+                    manual_out_qty=manual_qty,
+                    manual_out_cost=manual_cost,
+                    status=status,
+                ))
+                if status == "SHARED":
+                    issues.append(PosHealthIssueType(
+                        kind="SHARED_REASON",
+                        reason_code=reason.code,
+                        quantity=manual_qty,
+                        amount=manual_cost,
+                        message=(
+                            f"Reason '{reason.code}' is used by {pos_items} POS "
+                            f"menu item(s) and also has {manual_qty} unlinked "
+                            "manual OUT usage — risk of double counting."
+                        ),
+                    ))
+
+            reason_rows.sort(
+                key=lambda r: (r.manual_out_cost, r.manual_out_qty), reverse=True
+            )
+
+            return PosVarianceSummaryType(
+                pos_implied_qty=total_implied_qty.quantize(Decimal("0.001")),
+                inventory_deducted_qty=total_deducted_qty.quantize(Decimal("0.001")),
+                variance_qty=(total_implied_qty - total_deducted_qty).quantize(Decimal("0.001")),
+                pos_implied_cost=_dec(total_implied_cost),
+                inventory_cost=_dec(total_deducted_cost),
+                variance_cost=_dec(total_implied_cost - total_deducted_cost),
+                uncosted_product_count=uncosted_product_count,
+                zero_cogs_receipt_count=zero_cogs_count,
+                unreconciled_movement_count=unreconciled_movement_count,
+                shared_reason_count=shared_reason_count,
+                product_rows=product_rows,
+                reason_rows=reason_rows,
+                issues=issues[:100],
             )
 
         return await sync_to_async(fetch)()
