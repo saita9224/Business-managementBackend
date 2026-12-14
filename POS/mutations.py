@@ -500,7 +500,7 @@ class POSMutation:
     # ── NON-POS SALE ─────────────────────────────────────
 
     @strawberry.mutation
-    @permission_required("pos.create_order")
+    @permission_required("pos.non_pos_sale")
     async def submit_non_pos_sale(
         self, info: Info, input: SubmitNonPosSaleInput
     ) -> NonPosSaleResultType:
