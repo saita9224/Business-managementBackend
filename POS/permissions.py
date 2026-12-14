@@ -48,5 +48,5 @@ PERMISSION_META = {
     "pos.manage_menu":    ("Manage Menu",          "Can add, edit, and remove items from the POS menu"),
     "pos.backdate":       ("Backdate POS Records",  "Can record cash movements and payments with a past business date"),
     "pos.cash_movement":  ("Cash Movements",       "Can record cash-ins and cash-outs (petty cash, owner draws, safe drops)"),
-    "pos.non_pos_sale":   ("Non-POS Sales",        "Can submit total-only sales reconciled from kitchen stock usage (supervisor)"),
+    "pos.non_pos_sale":   ("Non-POS Sales",        "Can submit total-only sales reconciled from kitchen stock usage"),
 }
