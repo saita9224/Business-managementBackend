@@ -2,7 +2,7 @@
 #
 # Non-POS sales reconciliation: a supervisor records the actual sales total
 # while kitchen/production stock OUT movements (sale-related reasons such as
-# KITCHEN/COOKING) supply the COGS. Recipes linked to the stock reason are used
+# KITCHEN or custom production reasons) supply the COGS. Recipes linked to the stock reason are used
 # to infer which menu items the stock could have produced; when several recipes
 # explain the same stock usage we average the implied outcomes and flag the
 # receipt with a variance warning instead of blocking the sale.
