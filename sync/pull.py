@@ -12,6 +12,7 @@ from inventory.models import (
     Category,
     StockMovement,
     StockMovementReason,
+    StockReconciliation,
 )
 from POS.models import (
     Receipt,
@@ -238,10 +239,33 @@ def serialize_stock_movement(sm: StockMovement) -> Dict[str, Any]:
         "quantity": float(sm.quantity),
         "movement_type": sm.movement_type,
         "reason": sm.reason_code,
+        "balance_return_for_reason_id": (
+            str(sm.balance_return_for_id) if sm.balance_return_for_id else None
+        ),
         "notes": sm.notes,
         "occurred_at": _to_epoch_ms(sm.occurred_at),
         "is_backdated": sm.is_backdated,
         "created_at": _to_epoch_ms(sm.created_at),
+    }
+
+
+def serialize_stock_reconciliation(sr: StockReconciliation) -> Dict[str, Any]:
+    return {
+        "id": str(sr.id),
+        "client_id": str(sr.client_id) if sr.client_id else None,
+        "product_id": str(sr.product_id),
+        "system_quantity": sr.system_quantity,
+        "counted_quantity": sr.counted_quantity,
+        "difference": sr.difference,
+        "status": sr.status,
+        "counted_by_id": str(sr.counted_by_id) if sr.counted_by_id else None,
+        "counted_at": _to_epoch_ms(sr.counted_at),
+        "occurred_at": _to_epoch_ms(sr.occurred_at),
+        "is_backdated": sr.is_backdated,
+        "approved_by_id": str(sr.approved_by_id) if sr.approved_by_id else None,
+        "approved_at": _to_epoch_ms(sr.approved_at),
+        "notes": sr.notes,
+        "updated_at": _to_epoch_ms(sr.updated_at),
     }
 
 
@@ -477,6 +501,7 @@ TABLE_PERMISSIONS = {
     "expense_payments":  "expenses.view",
     "stock_movements":   "inventory.stock.view",
     "stock_movement_reasons": "inventory.stock.view",
+    "stock_reconciliations": "inventory.stock.adjust",
     "attendance_records": "hr.view_attendance",
     "leave_requests":     "hr.view_leave",
     "salary_records":     "hr.view_salary",
@@ -514,6 +539,11 @@ def _expenses_prefetch(qs):
 def _reasons_prefetch(qs):
     """Batch reason BOM rows for serialize_stock_movement_reason."""
     return qs.prefetch_related("reason_products")
+
+
+def _reconciliations_prefetch(qs):
+    """Batch product for serialize_stock_reconciliation."""
+    return qs.select_related("product")
 
 
 def _menu_items_prefetch(qs):
@@ -574,6 +604,7 @@ def extract_pull_changes(
         "expense_payments": get_table_changes(ExpensePayment, serialize_expense_payment, since_dt, has_updated_at=False, created_field="paid_at") if allowed("expense_payments") else dict(_EMPTY_CHANGES),
         "stock_movements": get_table_changes(StockMovement, serialize_stock_movement, since_dt, has_updated_at=False) if allowed("stock_movements") else dict(_EMPTY_CHANGES),
         "stock_movement_reasons": get_table_changes(StockMovementReason, serialize_stock_movement_reason, since_dt, has_updated_at=True, queryset_fn=_reasons_prefetch) if allowed("stock_movement_reasons") else dict(_EMPTY_CHANGES),
+        "stock_reconciliations": get_table_changes(StockReconciliation, serialize_stock_reconciliation, since_dt, has_updated_at=True, queryset_fn=_reconciliations_prefetch, created_field="counted_at") if allowed("stock_reconciliations") else dict(_EMPTY_CHANGES),
         "attendance_records": get_table_changes(AttendanceRecord, serialize_attendance_record, since_dt, has_updated_at=True) if allowed("attendance_records") else dict(_EMPTY_CHANGES),
         "leave_requests": get_table_changes(LeaveRequest, serialize_leave_request, since_dt, has_updated_at=True) if allowed("leave_requests") else dict(_EMPTY_CHANGES),
         "salary_records": get_table_changes(SalaryRecord, serialize_salary_record, since_dt, has_updated_at=True) if allowed("salary_records") else dict(_EMPTY_CHANGES),

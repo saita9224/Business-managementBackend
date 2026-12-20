@@ -29,11 +29,12 @@ from expenses.services import (
     create_expense_item as svc_create_expense_item,
     record_payment as svc_record_payment,
 )
-from inventory.models import Product
+from inventory.models import Product, StockMovementReason
 from inventory.services import (
     add_stock as svc_add_stock,
     remove_stock as svc_remove_stock,
     update_product_cost as svc_update_product_cost,
+    submit_reconciliation as svc_submit_reconciliation,
 )
 from hr.services import self_check_in, self_check_out, request_leave, add_salary_payment as svc_add_salary_payment
 from hr.models import AttendanceRecord, LeaveRequest, SalaryRecord, SalaryPayment
@@ -469,6 +470,16 @@ def handle_add_stock(
         ts_seconds = occurred_raw / 1000.0 if occurred_raw > 1e11 else occurred_raw
         occurred_at = datetime.fromtimestamp(ts_seconds, tz=timezone.utc)
 
+    balance_return_for = None
+    br_ref = (
+        payload.get("balance_return_for_reason_id")
+        or payload.get("balanceReturnForReasonId")
+    )
+    if br_ref:
+        balance_return_for = _resolve(StockMovementReason, br_ref)
+        if balance_return_for is None:
+            raise ValidationError(f"Reason {br_ref} not found")
+
     movement, created = svc_add_stock(
         product=product,
         quantity=float(quantity),
@@ -480,6 +491,7 @@ def handle_add_stock(
         notes=payload.get("notes"),
         client_id=client_id,
         packaging=payload.get("packaging"),
+        balance_return_for=balance_return_for,
         occurred_at=occurred_at,
     )
 
@@ -487,6 +499,57 @@ def handle_add_stock(
         "movement_id": movement.id,
         "movement_type": movement.movement_type,
         "quantity": float(movement.quantity),
+    }
+
+
+def handle_submit_stock_count(
+    user: Employee, payload: Dict[str, Any], client_id: str
+) -> Tuple[bool, Dict[str, Any]]:
+    raw_counts = payload.get("counts")
+    if not raw_counts:
+        raise ValidationError("counts is required in payload")
+
+    counts = []
+    for entry in raw_counts:
+        product_ref = (
+            entry.get("product_id")
+            or entry.get("productId")
+            or entry.get("product_client_id")
+            or entry.get("productClientId")
+        )
+        if not product_ref:
+            raise ValidationError("product_id is required for each count")
+        product = _resolve(Product, product_ref)
+        if product is None:
+            raise ValidationError(f"Product {product_ref} not found")
+        if entry.get("counted_quantity") is None:
+            raise ValidationError("counted_quantity is required for each count")
+        counts.append({
+            "product_id": product.id,
+            "counted_quantity": entry.get("counted_quantity"),
+            "client_id": entry.get("client_id") or entry.get("clientId"),
+        })
+
+    occurred_raw = payload.get("occurred_at") or payload.get("occurredAt")
+    reconciliations, created = svc_submit_reconciliation(
+        counts=counts,
+        counted_by=user,
+        occurred_at=occurred_raw,
+    )
+
+    return created, {
+        "reconciliations": [
+            {
+                "reconciliation_id": r.id,
+                "product_id": r.product_id,
+                "counted_quantity": r.counted_quantity,
+                "system_quantity": r.system_quantity,
+                "difference": r.difference,
+                "status": r.status,
+                "client_id": str(r.client_id) if r.client_id else None,
+            }
+            for r in reconciliations
+        ],
     }
 
 

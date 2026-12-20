@@ -33,6 +33,7 @@ from .handlers import (
     handle_recall_order,
     handle_record_cash_movement,
     handle_record_salary_payment,
+    handle_submit_stock_count,
 )
 
 SYNC_MUTATION_REGISTRY = {
@@ -100,4 +101,5 @@ SYNC_MUTATION_REGISTRY = {
     SyncMutationTypeEnum.RECALL_ORDER: {"permission": "pos.recall_order", "handler": handle_recall_order},
     SyncMutationTypeEnum.RECORD_CASH_MOVEMENT: {"permission": "pos.cash_movement", "handler": handle_record_cash_movement},
     SyncMutationTypeEnum.RECORD_SALARY_PAYMENT: {"permission": "hr.manage_salary", "handler": handle_record_salary_payment},
+    SyncMutationTypeEnum.SUBMIT_STOCK_COUNT: {"permission": "inventory.stock.adjust", "handler": handle_submit_stock_count},
 }

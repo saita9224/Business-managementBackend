@@ -528,6 +528,14 @@ class StockReconciliation(models.Model):
         related_name="stock_counts",
     )
     counted_at  = models.DateTimeField(default=timezone.now)
+    # Business timestamp — when the physical count happened.
+    # Backdatable within MAX_BACKDATE_DAYS; counted_at stays the audit time.
+    occurred_at  = models.DateTimeField(default=timezone.now, db_index=True)
+    is_backdated = models.BooleanField(default=False)
+    client_id    = models.UUIDField(
+        null=True, blank=True, unique=True, db_index=True
+    )
+    updated_at   = models.DateTimeField(auto_now=True, db_index=True)
     approved_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True, blank=True,

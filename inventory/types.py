@@ -226,6 +226,9 @@ class StockReconciliationType:
     counted_at:       datetime
     counted_by:       Optional[EmployeeType]
     notes:            Optional[str]
+    client_id:        Optional[str] = None
+    occurred_at:      Optional[datetime] = None
+    is_backdated:     bool = False
 
 
 # ============================================================

@@ -281,6 +281,9 @@ class InventoryQuery:
                 counted_at=r.counted_at,
                 counted_by=r.counted_by,
                 notes=r.notes,
+                client_id=str(r.client_id) if r.client_id else None,
+                occurred_at=r.occurred_at,
+                is_backdated=r.is_backdated,
             )
             for r, stock in zip(reconciliations, stock_values)
         ]

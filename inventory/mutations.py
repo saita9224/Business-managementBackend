@@ -135,11 +135,13 @@ class CreateProductPackagingInput:
 class StockCountEntryInput:
     product_id:       strawberry.ID
     counted_quantity: float
+    client_id:        Optional[str] = None
 
 
 @strawberry.input
 class SubmitReconciliationInput:
-    counts: List[StockCountEntryInput]
+    counts:      List[StockCountEntryInput]
+    occurred_at: Optional[datetime] = None
 
 
 # ============================================================
@@ -634,14 +636,16 @@ class InventoryMutation:
             {
                 "product_id":       int(entry.product_id),
                 "counted_quantity": entry.counted_quantity,
+                "client_id":        entry.client_id,
             }
             for entry in input.counts
         ]
 
         def run():
-            reconciliations = submit_reconciliation_service(
+            reconciliations, _created = submit_reconciliation_service(
                 counts=counts,
                 counted_by=employee,
+                occurred_at=input.occurred_at,
             )
             # Reload each reconciliation's product with category
             recon_ids = [r.id for r in reconciliations]
@@ -671,6 +675,9 @@ class InventoryMutation:
                 counted_at=r.counted_at,
                 counted_by=r.counted_by,
                 notes=r.notes,
+                client_id=str(r.client_id) if r.client_id else None,
+                occurred_at=r.occurred_at,
+                is_backdated=r.is_backdated,
             )
             for r, stock in zip(reconciliations, stock_values)
         ]
@@ -725,6 +732,9 @@ class InventoryMutation:
             counted_at=recon.counted_at,
             counted_by=recon.counted_by,
             notes=recon.notes,
+            client_id=str(recon.client_id) if recon.client_id else None,
+            occurred_at=recon.occurred_at,
+            is_backdated=recon.is_backdated,
         )
 
     # --------------------------------------------------------
@@ -776,6 +786,9 @@ class InventoryMutation:
             counted_at=recon.counted_at,
             counted_by=recon.counted_by,
             notes=recon.notes,
+            client_id=str(recon.client_id) if recon.client_id else None,
+            occurred_at=recon.occurred_at,
+            is_backdated=recon.is_backdated,
         )
 
     # --------------------------------------------------------

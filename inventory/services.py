@@ -628,7 +628,10 @@ def approve_reconciliation(
 
     # Get ADJUSTMENT reason
     adjustment_reason = get_system_reason(StockMovement.ADJUSTMENT)
-    
+
+    # Carry the count's business timestamp onto the adjustment so a
+    # backdated count produces a backdated adjustment. The backdate
+    # permission was already enforced at submit time.
     return StockMovement.objects.create(
         product=reconciliation.product,
         quantity=abs(reconciliation.difference),
@@ -639,6 +642,8 @@ def approve_reconciliation(
         performed_by=approved_by,
         group_id=f"recon-{reconciliation.id}",
         notes="Stock reconciliation adjustment",
+        occurred_at=reconciliation.occurred_at,
+        is_backdated=reconciliation.is_backdated,
     )
 
 
@@ -677,14 +682,55 @@ def reject_reconciliation(
 @transaction.atomic
 def submit_reconciliation(
     *,
-    counts:     list[dict],
+    counts:       list[dict],
     counted_by,
-) -> list[StockReconciliation]:
+    occurred_at=None,
+) -> tuple[list[StockReconciliation], bool]:
+    """
+    Create PENDING reconciliations for a stock count.
+
+    Each count entry may carry a `client_id` (UUID string) for offline
+    idempotency — entries whose client_id already exists are skipped.
+    `occurred_at` is the business timestamp of the count; backdating is
+    validated against the counted_by user's inventory.backdate permission.
+
+    Returns (reconciliations, created) where reconciliations includes
+    both pre-existing (duplicate) and newly created rows, and created is
+    True when at least one new row was inserted.
+    """
 
     _validate_user(counted_by, "counted_by")
 
     if not counts:
         raise ValidationError("No counts provided")
+
+    from backend.backdating import validate_business_datetime
+    occurred_dt, is_backdated = validate_business_datetime(
+        occurred_at,
+        field_name="occurred_at",
+        user=counted_by,
+        permission_code="inventory.backdate",
+    )
+    occurred_dt = occurred_dt or timezone.now()
+
+    # Idempotency: skip entries whose client_id was already submitted.
+    client_ids = [
+        str(c["client_id"]) for c in counts if c.get("client_id")
+    ]
+    existing_map = {}
+    if client_ids:
+        existing_map = {
+            str(r.client_id): r
+            for r in StockReconciliation.objects.filter(
+                client_id__in=client_ids
+            )
+        }
+
+    new_counts = [
+        c for c in counts
+        if not (c.get("client_id") and str(c["client_id"]) in existing_map)
+    ]
+    created = bool(new_counts)
 
     product_ids  = [c["product_id"] for c in counts]
     products_map = {
@@ -715,7 +761,7 @@ def submit_reconciliation(
     }
 
     reconciliations = []
-    for entry in counts:
+    for entry in new_counts:
         pid         = entry["product_id"]
         counted_qty = entry["counted_quantity"]
 
@@ -739,7 +785,14 @@ def submit_reconciliation(
                 difference=difference,
                 status=StockReconciliation.PENDING,
                 counted_by=counted_by,
+                occurred_at=occurred_dt,
+                is_backdated=is_backdated,
+                client_id=entry.get("client_id") or None,
             )
         )
 
-    return StockReconciliation.objects.bulk_create(reconciliations)
+    StockReconciliation.objects.bulk_create(reconciliations)
+
+    # Return existing duplicates alongside new rows so callers get the
+    # full set of reconciliations for the submitted client_ids.
+    return list(existing_map.values()) + reconciliations, created
