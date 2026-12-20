@@ -104,6 +104,7 @@ class EmployeeMutation:
         perm = services.create_permission(code, description)
         return PermissionType(
             id=perm.id,
+            code=perm.code,
             name=perm.name,
             description=perm.description,
         )
@@ -120,6 +121,7 @@ class EmployeeMutation:
         perm = services.update_permission(id, name=name, description=description)
         return PermissionType(
             id=perm.id,
+            code=perm.code,
             name=perm.name,
             description=perm.description,
         )
@@ -149,6 +151,7 @@ class EmployeeMutation:
             ),
             permission=PermissionType(
                 id=link.permission.id,
+                code=link.permission.code,
                 name=link.permission.name,
                 description=link.permission.description,
             ),

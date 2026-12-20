@@ -1,0 +1,239 @@
+# GraphQL operations for stock movement reasons + menu item wiring.
+# Point graphql-codegen at https://api.bizzman.hoppers.ink/graphql
+# with your JWT in the Authorization header.
+
+# ─────────────────────────────────────────────
+# QUERIES
+# ─────────────────────────────────────────────
+
+# Reasons for pickers. direction: "OUT" for sale-side reasons,
+# "IN" for stock-in, omit for all.
+query StockMovementReasons($direction: String, $activeOnly: Boolean = true) {
+  stockMovementReasons(direction: $direction, activeOnly: $activeOnly) {
+    id
+    code
+    name
+    appliesToIn
+    appliesToOut
+    requiresExpense
+    isSaleRelated
+    requiresVerification
+    verificationPermission
+    category
+    consumptionType
+    sortOrder
+    isSystem
+    isActive
+    reasonProducts {
+      id
+      productId
+      productName
+      unit
+      quantity
+    }
+  }
+}
+
+# Single reason with BOM (for the reason editor screen)
+query StockMovementReason($id: ID!) {
+  stockMovementReason(id: $id) {
+    id
+    code
+    name
+    appliesToIn
+    appliesToOut
+    requiresExpense
+    isSaleRelated
+    requiresVerification
+    verificationPermission
+    category
+    consumptionType
+    sortOrder
+    isSystem
+    isActive
+    reasonProducts {
+      id
+      productId
+      productName
+      unit
+      quantity
+    }
+  }
+}
+
+# Menu items with their assigned stock reason (menu manager list)
+query MenuItemsWithReasons {
+  allMenuItems {
+    id
+    name
+    emoji
+    price
+    category
+    isAvailable
+    isPinned
+    productId
+    stockReasonId
+    stockReason {
+      id
+      code
+      name
+      consumptionType
+    }
+    isRecipe
+    recipeCost
+  }
+}
+
+# Products for the BOM editor (reason -> product list)
+query ProductsForBom($search: String) {
+  products(search: $search, limit: 50) {
+    id
+    name
+    unit
+    currentStock
+    costPerUnit
+    category {
+      id
+      name
+    }
+  }
+}
+
+# ─────────────────────────────────────────────
+# MUTATIONS — Stock Movement Reasons
+# ─────────────────────────────────────────────
+
+mutation CreateStockMovementReason($input: CreateStockMovementReasonInput!) {
+  createStockMovementReason(input: $input) {
+    id
+    code
+    name
+    appliesToIn
+    appliesToOut
+    requiresExpense
+    isSaleRelated
+    requiresVerification
+    verificationPermission
+    category
+    consumptionType
+    sortOrder
+    isSystem
+    isActive
+  }
+}
+
+mutation UpdateStockMovementReason($input: UpdateStockMovementReasonInput!) {
+  updateStockMovementReason(input: $input) {
+    id
+    code
+    name
+    appliesToIn
+    appliesToOut
+    requiresExpense
+    isSaleRelated
+    requiresVerification
+    verificationPermission
+    category
+    consumptionType
+    sortOrder
+    isSystem
+    isActive
+    reasonProducts {
+      id
+      productId
+      productName
+      unit
+      quantity
+    }
+  }
+}
+
+mutation DeleteStockMovementReason($reasonId: ID!) {
+  deleteStockMovementReason(reasonId: $reasonId)
+}
+
+# ─────────────────────────────────────────────
+# MUTATIONS — Menu Items
+# ─────────────────────────────────────────────
+
+# stockReasonId: pass an ID to assign, omit to leave unchanged.
+mutation CreateMenuItem($input: CreateMenuItemInput!) {
+  createMenuItem(input: $input) {
+    id
+    name
+    emoji
+    price
+    category
+    isAvailable
+    isPinned
+    productId
+    stockReasonId
+    stockReason {
+      id
+      code
+      name
+    }
+  }
+}
+
+# To CLEAR a reason: clearStockReason: true (stockReasonId is ignored).
+mutation UpdateMenuItem($input: UpdateMenuItemInput!) {
+  updateMenuItem(input: $input) {
+    id
+    name
+    emoji
+    price
+    category
+    isAvailable
+    isPinned
+    productId
+    stockReasonId
+    stockReason {
+      id
+      code
+      name
+      consumptionType
+    }
+  }
+}
+
+# ─────────────────────────────────────────────
+# INPUT SHAPES (for reference / codegen)
+# ─────────────────────────────────────────────
+#
+# CreateStockMovementReasonInput {
+#   code: String!                        # auto-uppercased server-side
+#   name: String!
+#   appliesToIn: Boolean = false
+#   appliesToOut: Boolean = false        # at least one direction required
+#   requiresExpense: Boolean = false
+#   isSaleRelated: Boolean = false
+#   requiresVerification: Boolean = false
+#   verificationPermission: String       # required if requiresVerification
+#   category: String = "OTHER"           # PURCHASE|LOSS|OTHER|...
+#   consumptionType: String = "MIXED"    # DIRECT|RECIPE|MIXED
+#   sortOrder: Int = 0
+#   linkedMenuItemIds: [ID]              # recipe menu items this reason reuses
+#   linkedProductIds: [ID]               # legacy BOM, qty=1 each
+#   reasonProducts: [ReasonProductInput] # preferred BOM: {productId, quantity}
+# }
+#
+# ReasonProductInput { productId: ID!, quantity: Float! }  # qty > 0, per single sale
+#
+# UpdateStockMovementReasonInput {
+#   reasonId: ID!
+#   ...same optional fields as create (code is immutable)...
+#   reasonProducts: [ReasonProductInput]  # replaces entire BOM when provided
+# }
+#
+# CreateMenuItemInput {
+#   name: String!, emoji: String!, price: Float!
+#   category: String = "other", isPinned: Boolean = false
+#   productId: ID, stockReasonId: ID
+# }
+#
+# UpdateMenuItemInput {
+#   itemId: ID!
+#   name/emoji/price/category/isPinned/isAvailable: optional
+#   stockReasonId: ID, clearStockReason: Boolean = false
+# }

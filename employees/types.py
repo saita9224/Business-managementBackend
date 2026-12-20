@@ -8,6 +8,7 @@ from strawberry.types import Info
 @strawberry.type
 class PermissionType:
     id:          strawberry.ID
+    code:        str
     name:        str
     description: typing.Optional[str]
 
@@ -24,7 +25,7 @@ class RoleType:
             int(self.id)
         )
         return [
-            PermissionType(id=p.id, name=p.name, description=p.description)
+            PermissionType(id=p.id, code=p.code, name=p.name, description=p.description)
             for p in perms
         ]
 

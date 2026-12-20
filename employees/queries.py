@@ -94,7 +94,7 @@ class EmployeeQuery:
     async def permissions(self, info: Info) -> typing.List[PermissionType]:
         perms = await sync_to_async(list)(Permission.objects.all())
         return [
-            PermissionType(id=p.id, name=p.name, description=p.description)
+            PermissionType(id=p.id, code=p.code, name=p.name, description=p.description)
             for p in perms
         ]
 
@@ -105,7 +105,7 @@ class EmployeeQuery:
     ) -> typing.Optional[PermissionType]:
         p = await sync_to_async(Permission.objects.filter(id=id).first)()
         return (
-            PermissionType(id=p.id, name=p.name, description=p.description)
+            PermissionType(id=p.id, code=p.code, name=p.name, description=p.description)
             if p else None
         )
 
@@ -180,6 +180,7 @@ class EmployeeQuery:
                 ),
                 permission=PermissionType(
                     id=l.permission.id,
+                    code=l.permission.code,
                     name=l.permission.name,
                     description=l.permission.description,
                 ),
