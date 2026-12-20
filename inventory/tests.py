@@ -13,6 +13,8 @@ def _reason_stub(**overrides):
         "is_active": True,
         "code": "SALE",
         "applies_to_out": True,
+        "requires_verification": False,
+        "verification_permission": None,
     }
     defaults.update(overrides)
     return MagicMock(**defaults)
@@ -66,4 +68,69 @@ class InventoryStockValidationTests(SimpleTestCase):
                     quantity=2,
                     reason=StockMovement.SALE,
                     performed_by=user,
+                )
+
+
+class InventoryVerificationTests(SimpleTestCase):
+    def _verified_reason(self, **overrides):
+        defaults = {
+            "requires_verification": True,
+            "verification_permission": "inventory.verify_damage",
+        }
+        defaults.update(overrides)
+        return _reason_stub(**defaults)
+
+    def test_remove_stock_denies_when_verification_permission_missing(self):
+        product = type("ProductStub", (), {"current_stock": 10})()
+
+        with _patched_reasons(get_return=self._verified_reason()):
+            with patch(
+                "backend.backdating.user_has_permission", return_value=False
+            ):
+                with self.assertRaisesMessage(
+                    ValidationError, "requires permission 'inventory.verify_damage'"
+                ):
+                    remove_stock.__wrapped__(
+                        product=product,
+                        quantity=1,
+                        reason=StockMovement.SALE,
+                        performed_by=object(),
+                    )
+
+    def test_remove_stock_allows_when_verification_permission_held(self):
+        product = type("ProductStub", (), {"current_stock": 10})()
+
+        class _FakeStockMovement:
+            IN = "IN"
+            OUT = "OUT"
+            PURCHASE = "PURCHASE"
+            objects = MagicMock()
+
+        with _patched_reasons(get_return=self._verified_reason()):
+            with patch(
+                "backend.backdating.user_has_permission", return_value=True
+            ), patch("inventory.services.StockMovement", _FakeStockMovement):
+                movement, created = remove_stock.__wrapped__(
+                    product=product,
+                    quantity=1,
+                    reason=StockMovement.SALE,
+                    performed_by=object(),
+                )
+
+        self.assertTrue(created)
+        _FakeStockMovement.objects.create.assert_called_once()
+
+    def test_remove_stock_rejects_verification_without_configured_code(self):
+        product = type("ProductStub", (), {"current_stock": 10})()
+        reason = self._verified_reason(verification_permission=None)
+
+        with _patched_reasons(get_return=reason):
+            with self.assertRaisesMessage(
+                ValidationError, "no verification permission configured"
+            ):
+                remove_stock.__wrapped__(
+                    product=product,
+                    quantity=1,
+                    reason=StockMovement.SALE,
+                    performed_by=object(),
                 )

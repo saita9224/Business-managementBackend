@@ -1,5 +1,6 @@
 # inventory/mutations.py
 
+import re
 from decimal import Decimal
 from datetime import datetime
 from typing import Optional, List
@@ -45,6 +46,30 @@ from .types import (
 # ============================================================
 # INPUT TYPES
 # ============================================================
+
+def _ensure_verification_permission(code: str) -> str:
+    """
+    Normalize a reason's verification_permission code and make sure a
+    Permission row exists for it, so the code appears in the
+    permissions list and can be assigned to roles.
+    """
+    from employees.models import Permission
+
+    code = (code or "").strip()
+    if not code:
+        raise ValueError("Verification permission code is required")
+    if not re.fullmatch(r"[A-Za-z0-9_.]+", code):
+        raise ValueError(f"Invalid permission code: '{code}'")
+
+    Permission.objects.get_or_create(
+        code=code,
+        defaults={
+            "name": code,
+            "description": "Auto-created from a stock movement reason",
+        },
+    )
+    return code
+
 
 @strawberry.input
 class CreateCategoryInput:
@@ -819,9 +844,13 @@ class InventoryMutation:
                 raise ValueError("Reason must apply to IN, OUT, or both")
             
             # Validate verification permission if required
-            if input.requires_verification and not input.verification_permission:
+            if input.requires_verification and not (input.verification_permission or "").strip():
                 raise ValueError("Verification permission is required when verification is enabled")
-            
+
+            verification_permission = input.verification_permission
+            if (verification_permission or "").strip():
+                verification_permission = _ensure_verification_permission(verification_permission)
+
             reason = StockMovementReason.objects.create(
                 code=code,
                 name=input.name.strip(),
@@ -830,7 +859,7 @@ class InventoryMutation:
                 requires_expense=input.requires_expense,
                 is_sale_related=input.is_sale_related,
                 requires_verification=input.requires_verification,
-                verification_permission=input.verification_permission,
+                verification_permission=verification_permission,
                 category=input.category,
                 consumption_type=input.consumption_type,
                 sort_order=input.sort_order,
@@ -918,7 +947,12 @@ class InventoryMutation:
                 reason.sort_order = input.sort_order
             if input.is_active is not None:
                 reason.is_active = input.is_active
-            
+
+            if reason.requires_verification and not (reason.verification_permission or "").strip():
+                raise ValueError("Verification permission is required when verification is enabled")
+            if (reason.verification_permission or "").strip():
+                reason.verification_permission = _ensure_verification_permission(reason.verification_permission)
+
             reason.save()
             
             # Update links if provided

@@ -171,6 +171,27 @@ def _validate_reason(reason: str | StockMovementReason):
         raise ValidationError(f"Invalid stock reason: {reason}")
 
 
+def _validate_verification(reason_obj: StockMovementReason, performed_by):
+    """
+    If the reason requires verification, the acting employee must
+    hold the reason's verification_permission code (Admin role
+    bypasses, same as require_permission).
+    """
+    if not reason_obj.requires_verification:
+        return
+    code = (reason_obj.verification_permission or "").strip()
+    if not code:
+        raise ValidationError(
+            f"Reason '{reason_obj.code}' requires verification but has no "
+            "verification permission configured"
+        )
+    from backend.backdating import user_has_permission
+    if not user_has_permission(performed_by, code):
+        raise ValidationError(
+            f"Reason '{reason_obj.code}' requires permission '{code}'"
+        )
+
+
 def get_system_reason(code: str) -> StockMovementReason:
     """
     Fetch a system stock movement reason by code.
@@ -280,6 +301,8 @@ def add_stock(
             f"Reason '{reason_obj.code}' cannot be used for stock IN"
         )
 
+    _validate_verification(reason_obj, performed_by)
+
     if balance_return_for is not None:
         if not isinstance(balance_return_for, StockMovementReason):
             raise ValidationError(
@@ -385,6 +408,8 @@ def remove_stock(
         raise ValidationError(
             f"Reason '{reason_obj.code}' cannot be used for stock OUT"
         )
+
+    _validate_verification(reason_obj, performed_by)
 
     base_quantity = to_base_units(product, quantity, packaging)
 
