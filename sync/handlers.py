@@ -177,9 +177,8 @@ def handle_add_menu_order_item(
     except Order.DoesNotExist:
         raise ValidationError(f"Order with ID {order_id} not found")
 
-    try:
-        menu_item = MenuItem.objects.get(pk=int(menu_item_id))
-    except MenuItem.DoesNotExist:
+    menu_item = _resolve(MenuItem, menu_item_id)
+    if menu_item is None:
         raise ValidationError(f"MenuItem with ID {menu_item_id} not found")
 
     item = svc_add_menu_order_item(

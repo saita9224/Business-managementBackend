@@ -32,6 +32,19 @@ from .models import (
 
 TWO = Decimal("0.01")
 
+
+def _resolve_by_pk_or_client_id(model, value):
+    """Resolve either a server primary key or an offline client UUID."""
+    if value in (None, ""):
+        return None
+    try:
+        return model.objects.get(pk=int(value))
+    except (ValueError, TypeError, model.DoesNotExist):
+        if any(field.name == "client_id" for field in model._meta.fields):
+            return model.objects.filter(client_id=str(value)).first()
+        return None
+
+
 DEFAULT_MENU_CATEGORIES = [
     (MenuItem.FOOD, "Food"),
     (MenuItem.DRINKS, "Drinks"),
@@ -915,9 +928,8 @@ def submit_pos_order(
             )
 
         if menu_item_id:
-            try:
-                menu_item = MenuItem.objects.get(pk=int(menu_item_id))
-            except MenuItem.DoesNotExist:
+            menu_item = _resolve_by_pk_or_client_id(MenuItem, menu_item_id)
+            if menu_item is None:
                 raise ValidationError(f"Menu item {menu_item_id} not found.")
             add_menu_order_item(
                 order=order,
@@ -933,9 +945,8 @@ def submit_pos_order(
                 raise ValidationError(
                     "final_price is required for product items."
                 )
-            try:
-                product = Product.objects.get(pk=int(product_id))
-            except Product.DoesNotExist:
+            product = _resolve_by_pk_or_client_id(Product, product_id)
+            if product is None:
                 raise ValidationError(f"Product {product_id} not found.")
             menu_item = getattr(product, "menu_item", None)
             add_order_item(
