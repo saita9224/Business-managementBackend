@@ -20,7 +20,7 @@ def employee_can_manage_tenant_profile(employee) -> bool:
     if not employee or not getattr(employee, "is_active", False):
         return False
 
-    if employee.roles.filter(name__iexact="Admin").exists():
+    if employee.is_superuser or employee.roles.filter(name__iexact="Admin").exists():
         return True
 
     roles = employee.roles.all()

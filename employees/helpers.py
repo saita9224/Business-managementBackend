@@ -51,7 +51,7 @@ def require_permission(info, permission_name: str, target_employee_id=None):
     # 4. FALLBACK DB CHECK
     # (requests that bypass JWTMiddleware, e.g. tests)
     # --------------------------
-    if user.roles.filter(name__iexact="Admin").exists():
+    if user.is_superuser or user.roles.filter(name__iexact="Admin").exists():
         return True
 
     roles = user.roles.all()

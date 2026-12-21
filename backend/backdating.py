@@ -61,7 +61,7 @@ def user_has_permission(user, code: str) -> bool:
     """DB-level permission check for service-layer use (no GraphQL info)."""
     if user is None:
         return False
-    if user.roles.filter(name__iexact="Admin").exists():
+    if user.is_superuser or user.roles.filter(name__iexact="Admin").exists():
         return True
     from employees.models import RolePermission
     return RolePermission.objects.filter(

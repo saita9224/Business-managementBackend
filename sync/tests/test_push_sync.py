@@ -51,6 +51,7 @@ def test_sync_item_unsupported_mutation():
 def test_sync_item_permission_denied():
     mock_user = MagicMock()
     mock_user.is_active = True
+    mock_user.is_superuser = False
     mock_user.roles.filter.return_value.exists.return_value = False
     mock_user.roles.all.return_value.exists.return_value = False
 

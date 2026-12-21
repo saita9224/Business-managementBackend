@@ -61,7 +61,7 @@ def _load_permission_codes(user):
     if cached is not None:
         return set(cached)
 
-    if user.roles.filter(name__iexact="Admin").exists():
+    if user.is_superuser or user.roles.filter(name__iexact="Admin").exists():
         codes = {"*"}
     else:
         codes = set(

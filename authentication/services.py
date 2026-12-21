@@ -470,6 +470,7 @@ def create_new_tenant_and_admin(
                     email=email,
                     is_active=True,
                     is_email_verified=True,
+                    is_superuser=True,
                 )
 
                 if set_unusable_password:
