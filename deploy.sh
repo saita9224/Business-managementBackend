@@ -141,7 +141,17 @@ if ! sudo systemctl is-active --quiet "$SERVICE"; then
     exit 1
 fi
 
-# Restart Celery worker (if the service exists)
+# Ensure Celery systemd service exists (first deploy only)
+if ! sudo systemctl list-unit-files "$CELERY_SERVICE" &>/dev/null; then
+    echo ""
+    echo "Installing Celery systemd service (first time)..."
+    sudo cp "$PROJECT_DIR/deploy/vps/business-management-celery.service" /etc/systemd/system/
+    sudo systemctl daemon-reload
+    sudo systemctl enable "$CELERY_SERVICE"
+    echo "Celery service installed."
+fi
+
+# Restart Celery worker
 if sudo systemctl list-unit-files "$CELERY_SERVICE" &>/dev/null; then
     echo ""
     echo "Restarting Celery worker..."
@@ -155,8 +165,7 @@ if sudo systemctl list-unit-files "$CELERY_SERVICE" &>/dev/null; then
     fi
 else
     echo ""
-    echo "NOTE: $CELERY_SERVICE not found — skipping Celery restart."
-    echo "Create it with: sudo cp deploy/vps/business-management-celery.service /etc/systemd/system/"
+    echo "WARNING: $CELERY_SERVICE not found — Celery tasks will run eagerly."
 fi
 
 # ==========================================
