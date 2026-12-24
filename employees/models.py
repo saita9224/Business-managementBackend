@@ -44,6 +44,7 @@ class EmployeeManager(BaseUserManager):
 # EMPLOYEE MODEL (AUTH USER)
 # ======================================================
 class Employee(AbstractBaseUser, PermissionsMixin):
+    client_id = models.UUIDField(null=True, blank=True, unique=True, db_index=True)
     name  = models.CharField(max_length=100)
     email = models.EmailField(unique=True, db_index=True)
     phone = models.CharField(max_length=20, blank=True, null=True)

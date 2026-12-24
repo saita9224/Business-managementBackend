@@ -167,6 +167,21 @@ else:
 # Only enable when behind a known reverse proxy that sets/overwrites it.
 TRUST_X_FORWARDED_FOR = config('TRUST_X_FORWARDED_FOR', default=not DEBUG, cast=bool)
 
+# ======================================================
+# CELERY — background task queue (email, etc.)
+# Uses Redis as broker and result backend. Falls back to
+# eager mode when REDIS_URL is not set so development/tests
+# don't need a running Redis.
+# ======================================================
+CELERY_BROKER_URL = REDIS_URL or 'memory://'
+CELERY_RESULT_BACKEND = REDIS_URL or 'cache+memory://'
+CELERY_TASK_ALWAYS_EAGER = not bool(REDIS_URL)
+CELERY_TASK_EAGER_PROPAGATES = True
+CELERY_TASK_TIME_LIMIT = 60
+CELERY_TASK_SOFT_TIME_LIMIT = 45
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+CELERY_TASK_ACKS_LATE = True
+
 
 # ======================================================
 # AUTH
@@ -273,6 +288,7 @@ EMAIL_PORT          = config('EMAIL_PORT',     default=587,  cast=int)
 EMAIL_USE_TLS       = config('EMAIL_USE_TLS',  default=True, cast=bool)
 EMAIL_HOST_USER     = config('EMAIL_HOST_USER',     default='')
 EMAIL_HOST_PASSWORD = config('EMAIL_HOST_PASSWORD', default='')
+EMAIL_TIMEOUT       = config('EMAIL_TIMEOUT',       default=10, cast=int)
 DEFAULT_FROM_EMAIL  = config('DEFAULT_FROM_EMAIL',  default='BizzMan <noreply@example.com>')
 
 

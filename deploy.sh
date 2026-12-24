@@ -10,6 +10,7 @@ PROJECT_DIR="/home/collins/apps/Business-managementBackend"
 VENV="/home/collins/venvs/business-management"
 BRANCH="main"
 SERVICE="business-management.service"
+CELERY_SERVICE="business-management-celery.service"
 API_URL="https://api.bizzman.hoppers.ink/status/"
 
 # ==========================================
@@ -138,6 +139,24 @@ if ! sudo systemctl is-active --quiet "$SERVICE"; then
     echo "ERROR: Gunicorn failed to start."
     sudo systemctl status "$SERVICE" --no-pager -l
     exit 1
+fi
+
+# Restart Celery worker (if the service exists)
+if sudo systemctl list-unit-files "$CELERY_SERVICE" &>/dev/null; then
+    echo ""
+    echo "Restarting Celery worker..."
+    sudo systemctl restart "$CELERY_SERVICE"
+    sleep 2
+    if sudo systemctl is-active --quiet "$CELERY_SERVICE"; then
+        echo "Celery worker is running."
+    else
+        echo "WARNING: Celery worker failed to start (non-fatal)."
+        sudo systemctl status "$CELERY_SERVICE" --no-pager -l || true
+    fi
+else
+    echo ""
+    echo "NOTE: $CELERY_SERVICE not found — skipping Celery restart."
+    echo "Create it with: sudo cp deploy/vps/business-management-celery.service /etc/systemd/system/"
 fi
 
 # ==========================================

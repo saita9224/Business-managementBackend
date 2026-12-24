@@ -32,17 +32,22 @@ class RoleType:
 
 @strawberry.type
 class EmployeeType:
-    id:        strawberry.ID
-    name:      str
-    email:     str
-    phone:     typing.Optional[str]
-    is_active: bool
+    id:                strawberry.ID
+    name:              str
+    email:             str
+    phone:             typing.Optional[str]
+    is_active:         bool
+    is_email_verified: bool
+    created_at:        typing.Optional[str] = None
 
     @strawberry.field(name="roles")
-    def resolve_roles(self) -> typing.List[RoleType]:
+    async def resolve_roles(self, info: Info) -> typing.List[RoleType]:
+        roles = await info.context.roles_by_employee_loader.load(
+            int(self.id)
+        )
         return [
             RoleType(id=r.id, name=r.name, description=r.description)
-            for r in self.roles.all()
+            for r in roles
         ]
 
 
@@ -64,3 +69,4 @@ class EmployeeInput:
     phone:      typing.Optional[str] = None
     password:   str
     role_names: typing.List[str]
+    client_id:  typing.Optional[str] = None

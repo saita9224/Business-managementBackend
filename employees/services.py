@@ -138,6 +138,7 @@ def create_employee(
     phone:      Optional[str],
     password:   str,
     role_names: List[str],
+    client_id:  Optional[str] = None,
 ) -> tuple[Employee, str]:
     """
     Create a basic employee with named roles.
@@ -146,7 +147,16 @@ def create_employee(
     include the plain password in the welcome email before
     it is hashed and lost.
     """
-    if Employee.objects.filter(email=email).exists():
+    email = email.strip().lower()
+
+    # Idempotency: if client_id is provided and already exists,
+    # return the existing employee instead of creating a duplicate.
+    if client_id:
+        existing = Employee.objects.filter(client_id=client_id).first()
+        if existing:
+            return existing, ""
+
+    if Employee.objects.filter(email__iexact=email).exists():
         raise ValidationError(
             f"An employee with email '{email}' already exists"
         )
@@ -166,6 +176,7 @@ def create_employee(
         roles.append(role)
 
     employee = Employee(
+        client_id=client_id,
         name=name,
         email=email,
         phone=phone or "",
@@ -193,8 +204,10 @@ def update_employee(
     if not employee:
         raise ValidationError("Employee not found")
 
-    if email and Employee.objects.exclude(id=employee_id).filter(email=email).exists():
-        raise ValidationError(f"Email '{email}' is already in use")
+    if email:
+        email = email.strip().lower()
+        if Employee.objects.exclude(id=employee_id).filter(email__iexact=email).exists():
+            raise ValidationError(f"Email '{email}' is already in use")
 
     if name  is not None: employee.name  = name
     if email is not None: employee.email = email
@@ -246,6 +259,7 @@ def onboard_employee(
     phone:            Optional[str],
     password:         str,
     permission_codes: List[str],
+    client_id:        Optional[str] = None,
 ) -> tuple[Employee, str]:
     """
     Create an employee and assign granular permissions atomically.
@@ -254,7 +268,16 @@ def onboard_employee(
     plain password to the welcome email before it is hashed.
     """
 
-    if Employee.objects.filter(email=email).exists():
+    email = email.strip().lower()
+
+    # Idempotency: if client_id is provided and already exists,
+    # return the existing employee instead of creating a duplicate.
+    if client_id:
+        existing = Employee.objects.filter(client_id=client_id).first()
+        if existing:
+            return existing, ""
+
+    if Employee.objects.filter(email__iexact=email).exists():
         raise ValidationError(
             f"An employee with email '{email}' already exists."
         )
@@ -271,6 +294,7 @@ def onboard_employee(
 
     # 1. Create employee — unverified until they confirm PIN
     employee = Employee(
+        client_id=client_id,
         name=name,
         email=email,
         phone=phone or "",

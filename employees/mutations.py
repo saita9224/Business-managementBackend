@@ -16,6 +16,7 @@ from .types import (
 )
 from . import services
 from authentication.services import index_employee_email, deindex_employee_email
+from backend.throttling import rate_limit_ip
 
 
 def _get_current_schema_name():
@@ -34,6 +35,7 @@ class OnboardEmployeeInput:
     password:         str
     permission_codes: typing.List[str]
     phone:            typing.Optional[str] = None
+    client_id:        typing.Optional[str] = None
 
 
 # ======================================================
@@ -181,16 +183,22 @@ class EmployeeMutation:
         email containing their verification PIN.
         """
         from tenants.models import Business
-        from authentication.email_service import send_employee_verification_pin
+        from authentication.tasks import send_employee_verification_email_task
+
+        rate_limit_ip(info, "employee_create", limit=20, window_seconds=300)
 
         schema_name = await sync_to_async(_get_current_schema_name)()
 
+        import logging
+        _logger = logging.getLogger(__name__)
+
         employee, plain_password = await sync_to_async(services.create_employee)(
-            name=      data.name,
-            email=     data.email,
-            phone=     data.phone,
-            password=  data.password,
+            name=       data.name,
+            email=      data.email,
+            phone=      data.phone,
+            password=   data.password,
             role_names=data.role_names,
+            client_id=  data.client_id,
         )
 
         # Keep EmailIndex in sync for this new employee.
@@ -210,14 +218,21 @@ class EmployeeMutation:
         except Exception:
             business_name = "Your Company"
 
-        # Send welcome email with PIN and temporary password
-        await sync_to_async(send_employee_verification_pin)(
-            email=             employee.email,
-            employee_name=     employee.name,
-            business_name=     business_name,
-            pin=               pin,
-            temporary_password=plain_password,
-        )
+        # Enqueue welcome email via Celery — non-blocking.
+        # Falls back to eager execution when REDIS_URL is not set.
+        try:
+            send_employee_verification_email_task.delay(
+                email=             employee.email,
+                employee_name=     employee.name,
+                business_name=     business_name,
+                pin=               pin,
+                temporary_password=plain_password,
+            )
+        except Exception as exc:
+            _logger.error(
+                "create_employee: failed to enqueue welcome email for %s: %s",
+                employee.email, exc,
+            )
 
         return employee
 
@@ -301,9 +316,14 @@ class EmployeeMutation:
         verification PIN and temporary password.
         """
         from tenants.models import Business
-        from authentication.email_service import send_employee_verification_pin
+        from authentication.tasks import send_employee_verification_email_task
+
+        rate_limit_ip(info, "employee_onboard", limit=20, window_seconds=300)
 
         schema_name = await sync_to_async(_get_current_schema_name)()
+
+        import logging
+        _logger = logging.getLogger(__name__)
 
         employee, plain_password = await sync_to_async(services.onboard_employee)(
             name=            data.name,
@@ -311,6 +331,7 @@ class EmployeeMutation:
             phone=           data.phone,
             password=        data.password,
             permission_codes=data.permission_codes,
+            client_id=       data.client_id,
         )
 
         # Keep EmailIndex in sync for this new employee.
@@ -330,14 +351,21 @@ class EmployeeMutation:
         except Exception:
             business_name = "Your Company"
 
-        # Send welcome email
-        await sync_to_async(send_employee_verification_pin)(
-            email=             employee.email,
-            employee_name=     employee.name,
-            business_name=     business_name,
-            pin=               pin,
-            temporary_password=plain_password,
-        )
+        # Enqueue welcome email via Celery — non-blocking.
+        # Falls back to eager execution when REDIS_URL is not set.
+        try:
+            send_employee_verification_email_task.delay(
+                email=             employee.email,
+                employee_name=     employee.name,
+                business_name=     business_name,
+                pin=               pin,
+                temporary_password=plain_password,
+            )
+        except Exception as exc:
+            _logger.error(
+                "onboard_employee: failed to enqueue welcome email for %s: %s",
+                employee.email, exc,
+            )
 
         return employee
 
@@ -387,7 +415,7 @@ class EmployeeMutation:
         Generates a new PIN (invalidating the old one) and emails it.
         """
         from tenants.models import Business
-        from authentication.email_service import send_employee_verification_pin
+        from authentication.tasks import send_employee_verification_email_task
 
         ctx  = info.context
         user = (
@@ -417,7 +445,7 @@ class EmployeeMutation:
         except Exception:
             business_name = "Your Company"
 
-        await sync_to_async(send_employee_verification_pin)(
+        send_employee_verification_email_task.delay(
             email=         user.email,
             employee_name= user.name,
             business_name= business_name,
